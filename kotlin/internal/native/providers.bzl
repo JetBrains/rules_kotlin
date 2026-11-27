@@ -11,3 +11,12 @@ KtKlibInfo = provider(
         "transitive_klibs": "(depset[File]) The klib and the klibs of its deps and exports, transitively: the full klibs, which a link of it reads.",
     },
 )
+
+KtNativeCacheInfo = provider(
+    doc = "The static caches of a Kotlin/Native library and of the libraries below it: their native code, which a link reads instead of compiling the klibs again. kt_native_cache_aspect provides it.",
+    fields = {
+        "abi_caches": "(depset[File]) The ABI trees of the caches of `caches`: each cache without its code, which the cache action of a dependent reads.",
+        "cached": "(bool) Whether the target has a cache. A library has one only if every library it depends on has one.",
+        "caches": "(depset[File]) The cache trees of the target, if it has one, and of its deps and exports, transitively: what a link of it reads.",
+    },
+)

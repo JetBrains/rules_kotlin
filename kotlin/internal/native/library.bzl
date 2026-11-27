@@ -66,7 +66,13 @@ kt_native_library = rule(
     writes `<name>.header.klib`, the declarations of the klib without function bodies. The compilations
     of the dependents read it instead of the klib, so an edit that leaves the declarations unchanged
     does not recompile them; links read the klib. The tag `kt_native_header_klib_incompatible` turns it
-    off for the library. See CompileAvoidance.md.""",
+    off for the library. See CompileAvoidance.md.
+
+    With `--@rules_kotlin//kotlin/settings:experimental_native_static_caches=true`, a link of the library
+    reads its static cache, `<name>.kncache`: its native code, compiled once in an action of its own,
+    for a konan target whose Kotlin/Native distribution has the caches of its libraries. The tag
+    `kt_native_static_cache_incompatible` turns it off for the library and for the libraries that
+    depend on it, which the link then compiles. See "Static caches" in docs/kmp.md.""",
     implementation = _kt_native_library_impl,
     attrs = dict(TRANSITION_ATTRS, **{
         "deps": attr.label_list(

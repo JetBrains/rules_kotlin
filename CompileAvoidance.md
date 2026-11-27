@@ -129,6 +129,13 @@ kt_native_library(
 )
 ```
 
+The build setting `experimental_native_static_caches` compiles the native code of each library
+once, into a static cache, which the links read instead of compiling its klib again: see
+[Static caches](docs/kmp.md#static-caches). The cache of a library is built from its klib, from the
+klibs its compilation reads, which are the header klibs of its deps with
+`experimental_native_header_klibs` on, and from the ABI trees of the caches of its deps: what
+konanc reads of a cache to build another one on it, without its code.
+
 ## What stays cached
 
 Measured with Kotlin and Kotlin/Native 2.4.21.
@@ -143,13 +150,24 @@ Measured with Kotlin and Kotlin/Native 2.4.21.
 * **ABI jar, internal declarations kept.** It stays the same when the body of a private, internal or
   public function that is not `inline` changes, and when a private function is added. It changes
   with a new private class, an internal or public signature, or the body of an `inline` function.
+* **Static cache**, measured with Kotlin/Native 2.5.20-dev-5696. The cache of a library compiles
+  again after every edit to the library. With header klibs on, the cache of a dependent stays
+  cached when the header klib of the library and the ABI tree of its cache stay the same: when the
+  body of a private function changes and still uses the same declarations, when spaces are added
+  to it, and when lines move. The ABI tree lists the files of other libraries that the code of the
+  cache refers to, so it changes, and the caches of the dependents compile again, when a body
+  starts to use a declaration of another file of the standard library or of a dependency, e.g. a
+  first call of `trim()`. With header klibs off, the caches of the dependents are built from the
+  klib of the library, and compile again whenever it changes.
 * **Links** read full klibs, so a binary, test or framework relinks after every edit to a library it
-  links.
+  links. With static caches, the link then compiles the sources of the linking rule alone.
 
 The integration test `//src/test/integration:compile_avoidance_test` checks the first two for an
-edit to a private body and for a public signature edit, and
+edit to a private body and for a public signature edit, and that the static cache of a dependent
+stays cached after an edit to a private body that uses the same declarations.
 `//src/test/integration:native_compilation_modes_test` builds and runs a program with header klibs
-on; both use the Kotlin/Native release rules_kotlin pins.
+on, with static caches on and with both; the two tests use the Kotlin/Native release rules_kotlin
+pins.
 
 ## Limitations
 
@@ -166,3 +184,7 @@ on; both use the Kotlin/Native release rules_kotlin pins.
   `-Xheader-klib-path`, tried with Kotlin/Native 2.4.21. Of the compiler plugins, only
   kotlinx.serialization was tried. The tag `kt_native_header_klib_incompatible` covers a library
   whose plugins do not work with it.
+* **Static caches.** They are for the konan targets whose Kotlin/Native distribution has the caches
+  of its libraries, and for links without `-opt`, and they make the outputs larger: see
+  [Static caches](docs/kmp.md#static-caches). The tag `kt_native_static_cache_incompatible` turns
+  the cache off for one library, and for the libraries that depend on it.

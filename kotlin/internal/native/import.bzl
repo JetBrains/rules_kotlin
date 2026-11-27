@@ -41,7 +41,12 @@ kt_klib_import = rule(
     Experimental. The klib is for one konan target, e.g. the klib of the `linuxx64` variant of a Kotlin
     Multiplatform library on Maven for `linux_x64`; its deps and exports are klibs of the same target.
     A consumer of another konan target fails. The cinterop klibs of a library are imports of their own,
-    deps of the import of its main klib, so they follow it wherever it is compiled against or linked.""",
+    deps of the import of its main klib, so they follow it wherever it is compiled against or linked.
+
+    With `--@rules_kotlin//kotlin/settings:experimental_native_static_caches=true`, a link of the klib
+    reads its static cache, like that of a kt_native_library. The cache is built from the klib and the
+    klibs of its deps and exports, which have to name every klib it depends on. The tag
+    `kt_native_static_cache_incompatible` turns it off.""",
     implementation = _kt_klib_import_impl,
     attrs = dict(TRANSITION_ATTRS, **{
         "deps": attr.label_list(

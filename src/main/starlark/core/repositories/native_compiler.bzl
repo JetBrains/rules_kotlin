@@ -18,7 +18,7 @@ konan.properties parsing and cross-check) are unit-tested by
 load("@bazel_tools//tools/build_defs/repo:utils.bzl", "get_auth")
 
 # buildifier: disable=bzl-visibility
-load("//kotlin/internal/native:targets.bzl", "EXEC_HOSTS", "KONAN_TARGETS")
+load("//kotlin/internal/native:targets.bzl", "EXEC_HOSTS", "KONAN_TARGETS", "konan_system_cache")
 
 # Kotlin/Native version. It is pinned apart from the Kotlin compiler of the JVM toolchain
 # (versions.KOTLIN_CURRENT_COMPILER_RELEASE), so it can move to a dev build of the next release on
@@ -94,7 +94,8 @@ exports_files(["konan/konan.properties"])
 
 # What konanc reads under -Dkonan.home: the compiler (konan/), the stdlib and the platform
 # libraries of the targets this host builds for. bin/ stays out, as run_konan resolves the
-# real repository path, outside the sandbox, and so does klib/cache, which konanc does not need.
+# real repository path, outside the sandbox, and so does klib/cache: the static cache of the
+# libraries of a target is a filegroup of its own, which only the actions that use caches read.
 directory(
     name = "home",
     srcs = glob({srcs}),
@@ -113,16 +114,29 @@ subdirectory(
 )
 """
 
+# allow_empty: the distribution of a host has a system cache for some of its targets only.
 _COMPILER_PLATFORM_LIBS = """
 subdirectory(
     name = "platform_{target}",
     parent = ":home",
     path = "klib/platform/{target}",
 )
+
+filegroup(
+    name = "system_cache_{target}",
+    srcs = glob(
+        ["{system_cache}/**"],
+        allow_empty = True,
+    ),
+)
 """
 
 def kotlin_native_compiler_build_file(konan_targets):
     """The BUILD file of a distribution repository.
+
+    Per konan target it declares `platform_<target>`, its platform libraries, and
+    `system_cache_<target>`, the files of its system cache (see konan_system_cache), none for a
+    target without one.
 
     Args:
       konan_targets: the konan targets the host of the distribution builds for.
@@ -136,7 +150,10 @@ def kotlin_native_compiler_build_file(konan_targets):
         subdirectory_bzl = _SUBDIRECTORY_BZL,
         srcs = repr(srcs),
     )
-    return content + "".join([_COMPILER_PLATFORM_LIBS.format(target = target) for target in konan_targets])
+    return content + "".join([
+        _COMPILER_PLATFORM_LIBS.format(target = target, system_cache = konan_system_cache(target))
+        for target in konan_targets
+    ])
 
 def _kotlin_native_compiler_impl(repository_ctx):
     attr = repository_ctx.attr

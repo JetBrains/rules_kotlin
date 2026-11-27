@@ -40,6 +40,7 @@ import kotlin.system.exitProcess
  * --tool konanc|cinterop|klib --konan-home <dir> --data-dir <dir> --auto-cache-dir <dir>
  *   [--staged-deps <dir>]...
  *   [--klib-output <file> [--source <file>]... [--btapi-classpath <jar>]...]
+ *   [--cache-output <dir> [--cache-abi-output <dir>] [--cache-host <konan target>]]
  *   -- <tool arguments>
  * ```
  *
@@ -59,6 +60,11 @@ import kotlin.system.exitProcess
  * With the jars of a Kotlin/Native Build Tools API implementation (`--btapi-classpath`), it runs a
  * `NativeKlibCompilationOperation` of the Build Tools API in-process ([BtapiKlibCompiler]);
  * otherwise `daemonMain` compiles it with `-produce library`, the flags, `-o` and the sources.
+ *
+ * An action that builds static caches (`-produce static_cache`, with `--tool konanc` only) names
+ * the directory konanc writes them to (`--cache-output`). Once konanc succeeded, the launcher makes
+ * the caches there independent of the executor and, with `--cache-host`, of the exec host, and
+ * writes what the caches of dependents are built from to `--cache-abi-output` (see [StaticCache]).
  *
  * It exits with [EXIT_OK] when the tool succeeds, [EXIT_COMPILATION_ERROR] when the tool reports
  * errors in its input, and [EXIT_INTERNAL_ERROR] for a usage error or a failure of the tool.
@@ -89,7 +95,9 @@ object KonanLauncher {
   private const val USAGE =
     "usage: konan_launcher --tool konanc|cinterop|klib --konan-home <dir> --data-dir <dir> " +
       "--auto-cache-dir <dir> [--staged-deps <dir>]... " +
-      "[--klib-output <file> [--source <file>]... [--btapi-classpath <jar>]...] -- <tool arguments>"
+      "[--klib-output <file> [--source <file>]... [--btapi-classpath <jar>]...] " +
+      "[--cache-output <dir> [--cache-abi-output <dir>] [--cache-host <konan target>]] " +
+      "-- <tool arguments>"
 
   @JvmStatic
   fun main(args: Array<String>) {
@@ -145,9 +153,19 @@ object KonanLauncher {
       val toolArgs = invocation.toolArgs.map { it.replace(EXECROOT_PLACEHOLDER, root.toString()) }
       val output = invocation.klibOutput
       if (output == null) {
-        return withRelativeErr(root, err) {
-          runTool(invocation.tool, toolArgs, konanHome, compilerJar, err)
+        val caches =
+          invocation.cacheOutput?.let { Files.createDirectories(root.resolve(it).normalize()) }
+        val exitCode =
+          withRelativeErr(root, err) {
+            runTool(invocation.tool, toolArgs, konanHome, compilerJar, err)
+          }
+        if (exitCode == EXIT_OK && caches != null) {
+          StaticCache.normalize(caches, invocation.cacheHost)
+          invocation.cacheAbiOutput?.let {
+            StaticCache.writeAbi(caches, root.resolve(it).normalize())
+          }
         }
+        return exitCode
       }
       val compilation =
         KlibCompilation(
@@ -385,11 +403,15 @@ object KonanLauncher {
     val klibOutput: String?,
     val sources: List<String>,
     val btapiClasspath: List<String>,
+    val cacheOutput: String?,
+    val cacheAbiOutput: String?,
+    val cacheHost: String?,
     val toolArgs: List<String>,
   ) {
     companion object {
       private val REQUIRED = listOf("--tool", "--konan-home", "--data-dir", "--auto-cache-dir")
-      private val SINGLE_VALUED = REQUIRED + "--klib-output"
+      private val CACHE_DETAILS = listOf("--cache-abi-output", "--cache-host")
+      private val SINGLE_VALUED = REQUIRED + "--klib-output" + "--cache-output" + CACHE_DETAILS
 
       fun parse(args: List<String>): Invocation {
         val separator = args.indexOf("--")
@@ -422,6 +444,14 @@ object KonanLauncher {
         require(klibOutput != null || btapiClasspath.isEmpty()) {
           "--btapi-classpath needs --klib-output"
         }
+        val cacheOutput = values["--cache-output"]
+        require(cacheOutput == null || tool == KONANC) { "--cache-output needs --tool $KONANC" }
+        require(cacheOutput == null || klibOutput == null) {
+          "--cache-output and --klib-output are given together"
+        }
+        for (flag in CACHE_DETAILS) {
+          require(cacheOutput != null || flag !in values) { "$flag needs --cache-output" }
+        }
         return Invocation(
           tool = tool,
           konanHome = values.getValue("--konan-home"),
@@ -431,6 +461,9 @@ object KonanLauncher {
           klibOutput = klibOutput,
           sources = sources,
           btapiClasspath = btapiClasspath,
+          cacheOutput = cacheOutput,
+          cacheAbiOutput = values["--cache-abi-output"],
+          cacheHost = values["--cache-host"],
           toolArgs = args.subList(separator + 1, args.size),
         )
       }

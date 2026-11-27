@@ -8,8 +8,9 @@ its link dependencies and `target_compatible_with`.
 
 Every toolchain also carries the KonanLauncher binary its actions run (see klib.bzl), the konan
 target of its exec host and, for an Apple target, the environment and execution requirements of an
-action using Xcode. It reads the build settings //kotlin/settings:experimental_native_header_klibs
-and experimental_native_build_tools_api, so every Kotlin/Native rule sees one value of each.
+action using Xcode. It reads the build settings //kotlin/settings:experimental_native_header_klibs,
+experimental_native_build_tools_api and experimental_native_static_caches, so every Kotlin/Native
+rule sees one value of each.
 """
 
 load("@bazel_skylib//lib:dicts.bzl", "dicts")
@@ -17,7 +18,7 @@ load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@bazel_skylib//rules/directory:providers.bzl", "DirectoryInfo")
 load("@build_bazel_apple_support//lib:apple_support.bzl", "apple_support")
 load("@build_bazel_apple_support//xcode:providers.bzl", "XcodeVersionInfo")
-load(":targets.bzl", "EXEC_HOSTS", "KONAN_TARGETS")
+load(":targets.bzl", "EXEC_HOSTS", "KONAN_TARGETS", "konan_system_cache")
 
 KT_NATIVE_TOOLCHAIN_TYPE = Label("//kotlin/internal/native:kt_native_toolchain_type")
 
@@ -105,6 +106,20 @@ def _kt_native_toolchain_impl(ctx):
     if ctx.attr._experimental_native_build_tools_api[BuildSettingInfo].value:
         btapi_classpath = depset(ctx.files.btapi_runtime)
 
+    # A cache is native code, which only compiles with the link dependencies of the target, and
+    # konanc builds one on the caches of the libraries of the distribution.
+    static_caches = None
+    if (ctx.attr._experimental_native_static_caches[BuildSettingInfo].value and
+        ctx.files.system_cache and konan_deps.staged):
+        system_cache = konan_home.path + "/" + konan_system_cache(konan_target)
+        for file in ctx.files.system_cache:
+            if not file.path.startswith(system_cache + "/"):
+                fail("system_cache must be the files of %s, not %s" % (system_cache, file.path))
+        static_caches = struct(
+            dir = system_cache,
+            files = depset(ctx.files.system_cache),
+        )
+
     return [platform_common.ToolchainInfo(
         action_env = action_env,
         btapi_classpath = btapi_classpath,
@@ -123,6 +138,7 @@ def _kt_native_toolchain_impl(ctx):
         konan_target = konan_target,
         launcher = ctx.attr.launcher[DefaultInfo].files_to_run,
         platform_libs = platform_libs,
+        static_caches = static_caches,
         stdlib = stdlib,
     )]
 
@@ -179,6 +195,13 @@ _kt_native_toolchain = rule(
             mandatory = True,
             providers = [DirectoryInfo],
         ),
+        "system_cache": attr.label(
+            doc = "the files of klib/cache/<konan_target>-gSTATIC-system of the distribution, the " +
+                  "static caches of its libraries; empty for a target the distribution has no " +
+                  "caches for",
+            mandatory = True,
+            allow_files = True,
+        ),
         "_experimental_native_build_tools_api": attr.label(
             doc = "whether klib compilations run a NativeKlibCompilationOperation of the Build Tools API instead of the konanc command line",
             default = Label("//kotlin/settings:experimental_native_build_tools_api"),
@@ -187,6 +210,11 @@ _kt_native_toolchain = rule(
         "_experimental_native_header_klibs": attr.label(
             doc = "whether a kt_native_library also writes a header klib, which its dependents compile against",
             default = Label("//kotlin/settings:experimental_native_header_klibs"),
+            providers = [BuildSettingInfo],
+        ),
+        "_experimental_native_static_caches": attr.label(
+            doc = "whether the libraries below a link compile into static caches, which the link reads",
+            default = Label("//kotlin/settings:experimental_native_static_caches"),
             providers = [BuildSettingInfo],
         ),
     }, apple_support.action_required_attrs()),
@@ -203,6 +231,7 @@ def define_kt_native_toolchain(
         stdlib,
         platform_libs,
         konan_deps,
+        system_cache,
         btapi_runtime,
         exec_compatible_with,
         target_compatible_with,
@@ -221,6 +250,8 @@ def define_kt_native_toolchain(
       stdlib: the DirectoryInfo of klib/common/stdlib under konan_home.
       platform_libs: the DirectoryInfo of klib/platform/<konan_target> under konan_home.
       konan_deps: the kt_native_deps_view of konan_target.
+      system_cache: the files of klib/cache/<konan_target>-gSTATIC-system under konan_home; an empty
+        target for a konan target without them.
       btapi_runtime: the Kotlin/Native Build Tools API implementation jars of the release of
         konan_home; an empty target for a release without them.
       exec_compatible_with: the constraints of the exec host.
@@ -237,6 +268,7 @@ def define_kt_native_toolchain(
         stdlib = stdlib,
         platform_libs = platform_libs,
         konan_deps = konan_deps,
+        system_cache = system_cache,
         btapi_runtime = btapi_runtime,
         tags = ["manual"],
         visibility = visibility,
@@ -272,6 +304,7 @@ def define_kt_native_toolchains():
                 stdlib = dist + ":stdlib",
                 platform_libs = dist + ":platform_" + target,
                 konan_deps = deps + ":" + target,
+                system_cache = dist + ":system_cache_" + target,
                 btapi_runtime = "@com_github_jetbrains_kotlin_native_btapi//:runtime",
                 exec_compatible_with = host.constraints,
                 target_compatible_with = KONAN_TARGETS[target].constraints,

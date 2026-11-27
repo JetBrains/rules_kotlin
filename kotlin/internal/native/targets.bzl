@@ -65,6 +65,25 @@ EXEC_HOSTS = {
     ),
 }
 
+def konan_system_cache(konan_target):
+    """The directory of the static caches a distribution ships for `konan_target`, relative to its root.
+
+    They are the debug caches of the standard library and the platform libraries of the target, which
+    the caches of other libraries are built on. The distribution of a host has them for the targets
+    the host caches (cacheableTargets of konan.properties): the directory exists for those only.
+    """
+    return "klib/cache/%s-gSTATIC-system" % konan_target
+
+def konan_cache_host(konan_target):
+    """The konan target the static caches of `konan_target` name as their host, on every exec host.
+
+    konanc writes the host it runs on into a cache and does not read it. The rules write this one
+    instead, so that the caches of a target are the same files whichever exec host built them: the
+    host that runs the target, else the first of EXEC_HOSTS that builds it.
+    """
+    hosts = [host.konan_host for host in EXEC_HOSTS.values() if konan_target in host.targets]
+    return konan_target if konan_target in hosts else hosts[0]
+
 def konan_platform_constraints(konan_target):
     """The constraint values of the platform of `konan_target`.
 

@@ -1,10 +1,15 @@
-"""What the linking rules (kt_native_binary, kt_native_test, kt_native_framework) share.
+"""What the linking rules (kt_native_binary, kt_native_test, kt_native_xctest_library, kt_native_framework) share.
 
 They link in two actions, as the Kotlin Gradle plugin does: their srcs compile into a private klib,
 _kt_native/<name>.klib, against the compile klibs of the deps, and the link includes that klib in
 the output with -Xinclude, next to the full klibs of the deps. A link can also use existing klibs as
 its main content, so a binary can take its entry point from a dep, and a framework can consist of
 its exports alone.
+
+With the build setting //kotlin/settings:experimental_native_static_caches, the link takes the code
+of the klibs of the deps from their static caches instead of compiling it (see cache.bzl). The
+caches are debug code, so a link with `-opt` in its link_opts does not use them, and neither does
+one for a konan target without caches.
 
 Linking needs the link dependencies of the konan target (LLVM, libffi, the cross-toolchain), which
 the `com_github_jetbrains_kotlin_native_deps_<host>` repository of each exec host stages for the
@@ -13,6 +18,7 @@ targets also need the SDK of the local Xcode, which konanc finds with xcrun.
 """
 
 load("//src/main/starlark/core/plugin:providers.bzl", "KtCompilerPluginInfo")
+load(":cache.bzl", "collect_caches", "kt_native_cache_aspect")
 load(":klib.bzl", "collect_compile_klib_deps", "collect_klib_deps", "kt_native_compile", "kt_native_link", "native_module_name")
 load(":providers.bzl", "KtKlibInfo")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
@@ -22,10 +28,14 @@ LINK_ATTRS = dict(TRANSITION_ATTRS, **{
     "deps": attr.label_list(
         doc = "The klibs to link, e.g. kt_native_library targets, which the srcs compile against. They are for the same konan target.",
         providers = [KtKlibInfo],
+        aspects = [kt_native_cache_aspect],
     ),
     "link_opts": attr.string_list(
         doc = """More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the
-        linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`.""",
+        linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With
+        `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which
+        are debug code. The caches are compiled with the options of the rules alone: an option that changes the code
+        konanc generates reaches the code the link compiles, not the code of the caches.""",
     ),
     "module_name": attr.string(
         doc = """The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived
@@ -89,7 +99,8 @@ def link_native(
         library.
       progress_message: the progress message of the link.
       extra_deps: more targets providing KtKlibInfo that the srcs compile against and the link
-        links, e.g. the exports of a framework.
+        links, e.g. the exports of a framework. Their attribute has kt_native_cache_aspect, like
+        the deps.
       friends: compile klibs (KtKlibInfo.compile_klib) of the deps whose internal declarations the
         srcs see.
       export_klibs: a depset of klib Files of the deps that a framework exports.
@@ -110,6 +121,9 @@ def link_native(
              (ctx.label, tc.konan_target, tc.konan_target))
 
     klib_deps = collect_klib_deps(tc.konan_target, ctx.attr.deps + extra_deps)
+    caches = None
+    if tc.static_caches and "-opt" not in ctx.attr.link_opts:
+        caches = collect_caches(ctx.attr.deps + extra_deps)
     main_klib = None
     if fragments.srcs if fragments else ctx.files.srcs:
         main_klib = ctx.actions.declare_file("_kt_native/%s.klib" % ctx.label.name)
@@ -132,6 +146,7 @@ def link_native(
         klib_deps = klib_deps,
         main_klib = main_klib,
         export_klibs = export_klibs,
+        caches = caches,
         extra_args = extra_args,
         extra_outputs = extra_outputs,
         opts = ctx.attr.link_opts,

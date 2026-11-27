@@ -3,7 +3,9 @@
 # path of the checkout. It copies the example into two directories whose paths differ in length,
 # builds it in each, with an output base of its own and no disk or remote cache, and compares the
 # klibs (the private ones too), the executables and test runners and, on macOS, the frameworks
-# byte for byte. It exits with 1 when an output differs.
+# byte for byte. It then builds both again with static caches on, and compares those outputs and
+# the caches of the libraries (.kncache) with their ABI trees (.kncache_abi), for the konan targets
+# that have caches. It exits with 1 when an output differs.
 # Usage: repro_check.sh (bazelisk or bazel on the PATH; it takes a few minutes)
 set -euo pipefail
 
@@ -24,14 +26,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The klibs, executables and frameworks under the execroot $1, relative to it, without runfiles.
+# The klibs, executables, frameworks and static caches under the execroot $1, relative to it,
+# without runfiles.
 outputs() {
   (cd "$1" && find bazel-out/ -name '*.runfiles' -prune -o \
-    -name '*.framework' -type d -prune -print -o \
+    \( -name '*.framework' -o -name '*.kncache' -o -name '*.kncache_abi' \) -type d -prune -print -o \
     \( -name '*.klib' -o -name '*.kexe' \) -type f -print) | sort
 }
 
-execroots=()
 for i in 0 1; do
   dir="${checkouts[$i]}"
   mkdir -p "$dir"
@@ -41,43 +43,60 @@ for i in 0 1; do
     esac
     cp -RL "$f" "$dir/"
   done
-  echo "== building the example in $dir"
-  (cd "$dir" && bazel --output_base="$work/output_base_$i" build "${flags[@]}" //...)
-  execroots+=("$(cd "$dir" && bazel --output_base="$work/output_base_$i" info "${flags[@]}" execution_root 2>/dev/null)")
 done
 
-a="${execroots[0]}"
-b="${execroots[1]}"
-listed="$(outputs "$a")"
-[[ -n "$listed" ]] || { echo "FAIL: no outputs under $a"; exit 1; }
-if [[ "$listed" != "$(outputs "$b")" ]]; then
-  echo "FAIL: the checkouts have different outputs:"
-  diff <(echo "$listed") <(outputs "$b") || true
-  exit 1
-fi
+# Builds the example in both checkouts with the flags $2..., and compares the outputs: $1 says
+# which build it is.
+check() {
+  local mode="$1"
+  shift
+  local execroots=()
+  local i dir
+  for i in 0 1; do
+    dir="${checkouts[$i]}"
+    echo "== building the example in $dir ($mode)"
+    (cd "$dir" && bazel --output_base="$work/output_base_$i" build "${flags[@]}" "$@" //...)
+    execroots+=("$(cd "$dir" && bazel --output_base="$work/output_base_$i" info "${flags[@]}" "$@" execution_root 2>/dev/null)")
+  done
 
-differences=0
-files=0
-while IFS= read -r output; do
-  if [[ -d "$a/$output" ]] && [[ "$(cd "$a" && find "$output" | sort)" != "$(cd "$b" && find "$output" | sort)" ]]; then
-    echo "DIFFERS: the content of $output"
-    differences=$((differences + 1))
-    continue
+  local a="${execroots[0]}"
+  local b="${execroots[1]}"
+  local listed
+  listed="$(outputs "$a")"
+  [[ -n "$listed" ]] || { echo "FAIL: no outputs under $a ($mode)"; exit 1; }
+  if [[ "$listed" != "$(outputs "$b")" ]]; then
+    echo "FAIL: the checkouts have different outputs ($mode):"
+    diff <(echo "$listed") <(outputs "$b") || true
+    exit 1
   fi
-  while IFS= read -r file; do
-    files=$((files + 1))
-    if [[ -L "$a/$file" ]]; then
-      [[ "$(readlink "$a/$file")" == "$(readlink "$b/$file")" ]] && continue
-    elif cmp -s "$a/$file" "$b/$file"; then
+
+  local differences=0
+  local files=0
+  local output file
+  while IFS= read -r output; do
+    if [[ -d "$a/$output" ]] && [[ "$(cd "$a" && find "$output" | sort)" != "$(cd "$b" && find "$output" | sort)" ]]; then
+      echo "DIFFERS: the content of $output"
+      differences=$((differences + 1))
       continue
     fi
-    echo "DIFFERS: $file"
-    differences=$((differences + 1))
-  done < <(cd "$a" && find "$output" \( -type f -o -type l \) | sort)
-done <<<"$listed"
+    while IFS= read -r file; do
+      files=$((files + 1))
+      if [[ -L "$a/$file" ]]; then
+        [[ "$(readlink "$a/$file")" == "$(readlink "$b/$file")" ]] && continue
+      elif cmp -s "$a/$file" "$b/$file"; then
+        continue
+      fi
+      echo "DIFFERS: $file"
+      differences=$((differences + 1))
+    done < <(cd "$a" && find "$output" \( -type f -o -type l \) | sort)
+  done <<<"$listed"
 
-if [[ $differences -gt 0 ]]; then
-  echo "FAIL: $differences of $files files differ between the checkouts"
-  exit 1
-fi
-echo "OK: $files files of $(wc -l <<<"$listed" | tr -d ' ') outputs are byte-identical in both checkouts"
+  if [[ $differences -gt 0 ]]; then
+    echo "FAIL: $differences of $files files differ between the checkouts ($mode)"
+    exit 1
+  fi
+  echo "OK ($mode): $files files of $(wc -l <<<"$listed" | tr -d ' ') outputs are byte-identical in both checkouts"
+}
+
+check "default"
+check "static caches" --@rules_kotlin//kotlin/settings:experimental_native_static_caches=true

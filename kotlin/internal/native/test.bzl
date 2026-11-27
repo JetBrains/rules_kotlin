@@ -22,6 +22,7 @@ run on the host.
 
 load("//kotlin/internal/kmp:fragment.bzl", "KtFragmentInfo")
 load("//kotlin/internal/kmp:fragments.bzl", "collect_fragments")
+load(":cache.bzl", "kt_native_cache_aspect")
 load(":link.bzl", "EXECUTABLE_ATTRS", "LINK_ATTRS", "executable_runfiles", "link_native")
 load(":providers.bzl", "KtKlibInfo")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
@@ -90,6 +91,7 @@ kt_native_test = rule(
             too. The srcs compile against their header klibs when they write one (see the build setting
             experimental_native_header_klibs): a header klib keeps internal declarations.""",
             providers = [KtKlibInfo],
+            aspects = [kt_native_cache_aspect],
         ),
         "env": attr.string_dict(
             doc = """Environment variables to set when the test runs. The values are subject to `$(location)`

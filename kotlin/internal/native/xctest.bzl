@@ -33,6 +33,7 @@ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//kotlin/internal/kmp:fragment.bzl", "KtFragmentInfo")
 load("//kotlin/internal/kmp:fragments.bzl", "collect_fragments")
+load(":cache.bzl", "kt_native_cache_aspect")
 load(":link.bzl", "LINK_ATTRS", "link_native")
 load(":providers.bzl", "KtKlibInfo")
 load(":targets.bzl", "KONAN_TARGETS")
@@ -226,6 +227,7 @@ kt_native_xctest_library = rule(
             too. The srcs compile against their header klibs when they write one (see the build setting
             experimental_native_header_klibs): a header klib keeps internal declarations.""",
             providers = [KtKlibInfo],
+            aspects = [kt_native_cache_aspect],
         ),
         "kmp_fragments": attr.label_list(
             doc = """The K2 fragments of a `kt_multiplatform_test` that the srcs refine, as for `kt_native_test`:

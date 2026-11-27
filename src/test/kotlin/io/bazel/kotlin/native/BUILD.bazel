@@ -27,3 +27,19 @@ kt_jvm_test(
         "@kotlin_rules_maven_test//:junit_junit",
     ],
 )
+
+kt_jvm_test(
+    name = "StaticCacheTest",
+    srcs = ["StaticCacheTest.kt"],
+    # Kotlin/Native has no Windows exec host.
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    test_class = "io.bazel.kotlin.native.StaticCacheTest",
+    deps = [
+        "//src/main/kotlin/io/bazel/kotlin/native:konan_launcher_lib",
+        "@kotlin_rules_maven_test//:com_google_truth_truth",
+        "@kotlin_rules_maven_test//:junit_junit",
+    ],
+)

@@ -6,6 +6,7 @@ import: apple_static_framework_import takes the files of a framework, so the out
 framework_files copies them out of the directory.
 """
 
+load(":cache.bzl", "kt_native_cache_aspect")
 load(":link.bzl", "LINK_ATTRS", "link_native")
 load(":providers.bzl", "KtKlibInfo")
 load(":targets.bzl", "KONAN_TARGETS")
@@ -153,6 +154,7 @@ kt_native_framework = rule(
             doc = """Klibs whose API the framework exports in its header, with their own exports (see transitive_exports).
             They are deps of the framework too.""",
             providers = [KtKlibInfo],
+            aspects = [kt_native_cache_aspect],
         ),
         "transitive_exports": attr.bool(
             doc = """Whether the header also declares the API of the exports of the `exports`, transitively (the default),

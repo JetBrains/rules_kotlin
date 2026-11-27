@@ -2,6 +2,8 @@ package io.bazel.kotlin.integration
 
 import io.bazel.kotlin.test.BazelIntegrationTestBase
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets.UTF_8
 import kotlin.io.path.createDirectories
@@ -9,11 +11,16 @@ import kotlin.io.path.writeText
 
 /**
  * Compiles Kotlin/Native klibs, links a binary and a test runner from them and runs both, once for
- * each way the Kotlin/Native rules compile a klib: by default (the Build Tools API, no header
- * klibs), with `experimental_native_build_tools_api=false` (the konanc command line) and with
- * `experimental_native_header_klibs=true` (dependents compile against header klibs). The build
- * settings choose how a klib is compiled, not what the program does, so every mode has to print
- * the same line and pass the same tests.
+ * each way the Kotlin/Native rules compile and link a klib: by default (the Build Tools API, no
+ * header klibs, no static caches), with `experimental_native_build_tools_api=false` (the konanc
+ * command line), with `experimental_native_header_klibs=true` (dependents compile against header
+ * klibs), with `experimental_native_static_caches=true` (a link reads the static cache of each
+ * library) and with header klibs and static caches. The build settings choose how a klib is
+ * compiled and linked, not what the program does, so every mode has to print the same line and
+ * pass the same tests.
+ *
+ * A static cache is compiled by an action of an aspect, which no analysis test reads: the test
+ * checks the arguments of the cache actions here, and those of the links that read the caches.
  */
 class NativeCompilationModesTest : BazelIntegrationTestBase() {
   private class Mode(
@@ -21,6 +28,7 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
     val flags: List<String>,
     val buildToolsApi: Boolean,
     val headerKlibs: Boolean,
+    val staticCaches: Boolean = false,
   )
 
   @Test
@@ -79,15 +87,44 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
       fun greet(name: String): String = "Hello, " + decorate(name) + "!"
 
       internal fun decorate(name: String): String = name.uppercase()
+
+      // The code of app is generated from the body of the one and the fields of the other: with
+      // static caches, from what the cache of greeter has of them.
+      inline fun twice(text: String, transform: (String) -> String): String =
+          transform(transform(text))
+
+      open class Counter {
+          private var count = 0
+
+          fun next(): Int = ++count
+      }
       """.trimIndent(),
     )
     workspace.resolve("App.kt").writeText(
       """
       package app
 
+      import greeter.Counter
       import greeter.greet
+      import greeter.twice
 
-      fun conversation(name: String): String = greet(name) + " Goodbye."
+      class Visits : Counter() {
+          var last = 0
+              private set
+
+          fun visit(): Int {
+              last = next()
+              return last
+          }
+      }
+
+      fun conversation(name: String): String {
+          val visits = Visits()
+          visits.visit()
+          visits.visit()
+          val farewell = " Goodbye, " + twice(name) { it + "!" }
+          return greet(name) + farewell + " Visit " + visits.last + "."
+      }
       """.trimIndent(),
     )
     workspace.resolve("Hello.kt").writeText(
@@ -171,11 +208,156 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
 
       assertEquals(
         "${mode.name}: the output of //:hello",
-        "Hello, NATIVE! Goodbye.",
+        "Hello, NATIVE! Goodbye, native!! Visit 2.",
         bazel("run", *flags, "//:hello").trim(),
       )
       bazel("test", *flags, "--test_output=errors", "//:greeter_test")
+
+      val cacheActions =
+        actions(
+          bazel(
+            "aquery",
+            *flags,
+            "--include_aspects",
+            "mnemonic(\"KotlinNativeStaticCache\", deps(//:hello) + deps(//:greeter_test))",
+          ),
+        )
+      val links =
+        actions(
+          bazel("aquery", *flags, "mnemonic(\"KotlinNativeLink\", //:hello + //:greeter_test)"),
+        )
+      assertEquals("${mode.name}: the links: $links", 2, links.size)
+      // The distribution of a macOS host has a system cache for its own target. The one of a Linux
+      // host may have none, and the links then compile every klib, as without the setting.
+      val cached = cacheActions.isNotEmpty()
+      if (!mode.staticCaches) {
+        assertFalse("${mode.name}: no library is cached: $cacheActions", cached)
+      } else if (hostTarget == "macos_arm64") {
+        assertTrue("${mode.name}: the libraries are cached", cached)
+      }
+      for (link in links) {
+        assertEquals(
+          "${mode.name}: a link reads caches when the libraries have one: $link",
+          cached,
+          "-Xcache-directory=" in link,
+        )
+      }
+      if (cached) {
+        checkCaches(mode, hostTarget, cacheActions, links)
+      }
     }
+  }
+
+  /** The actions of the text output of an aquery, each from its `action` line to the next one. */
+  private fun actions(aquery: String): List<String> =
+    aquery.split(Regex("(?m)^(?=action ')")).filter { it.startsWith("action '") }
+
+  /** The arguments of the command line of an [action] of an aquery, without its executable. */
+  private fun arguments(action: String): List<String> =
+    action
+      .substringAfter("Command Line: (exec ")
+      .substringBefore(")\n")
+      .lines()
+      .drop(1)
+      .map { line ->
+        line
+          .trim()
+          .removeSuffix("\\")
+          .trim()
+          .removeSurrounding("'")
+      }
+
+  /**
+   * Checks the cache actions of greeter and of app, which depends on it, and the links of hello,
+   * which links both, and of greeter_test, whose associate is greeter.
+   */
+  private fun checkCaches(
+    mode: Mode,
+    hostTarget: String,
+    cacheActions: List<String>,
+    links: List<String>,
+  ) {
+    fun cacheOf(library: String): List<String> =
+      arguments(cacheActions.single { "  Target: //:$library\n" in it })
+
+    fun List<String>.cacheDirectories(): List<String> =
+      filter { it.startsWith("-Xcache-directory=") }.map { it.substringAfterLast('/') }
+
+    fun List<String>.libraries(): List<String> =
+      filterIndexed { index, _ -> index > 0 && this[index - 1] == "-l" }
+        .map { it.substringAfterLast('/') }
+
+    val systemCache = "$hostTarget-gSTATIC-system"
+    val greeter = cacheOf("greeter")
+    val app = cacheOf("app")
+    assertEquals("${mode.name}: the cache actions: $cacheActions", 2, cacheActions.size)
+
+    // The launcher finishes the cache konanc writes, and writes its ABI tree.
+    for ((library, arguments) in mapOf("greeter" to greeter, "app" to app)) {
+      val launcher = arguments.subList(0, arguments.indexOf("--"))
+      val tool = arguments.subList(arguments.indexOf("--") + 1, arguments.size)
+      val message = "${mode.name}: the cache action of $library: $arguments"
+      assertTrue(message, launcher.any { it.endsWith("/$library.kncache") })
+      assertTrue(message, launcher.any { it.endsWith("/$library.kncache_abi") })
+      assertEquals(message, hostTarget, launcher[launcher.indexOf("--cache-host") + 1])
+      assertTrue(message, "--staged-deps" in launcher)
+      assertEquals(message, "static_cache", tool[tool.indexOf("-produce") + 1])
+      assertTrue(message, "-g" in tool)
+      assertTrue(message, "-Xpartial-linkage-loglevel=error" in tool)
+      // The klib of the library itself, in full, by its absolute path.
+      val cachedKlib = tool.single { it.startsWith("-Xadd-cache=") }
+      assertTrue(message, cachedKlib.startsWith("-Xadd-cache=__EXECROOT__/"))
+      assertTrue(message, cachedKlib.endsWith("/$library.klib"))
+    }
+
+    // konanc writes to the first cache directory. It builds the cache of app on the system cache
+    // and on the ABI tree of the cache of greeter, with the klib its compilation reads: the cache
+    // action of app has neither the code of the cache of greeter nor, with header klibs, its klib.
+    assertEquals(
+      "${mode.name}: the caches of greeter: $greeter",
+      listOf("greeter.kncache", systemCache),
+      greeter.cacheDirectories(),
+    )
+    assertEquals("${mode.name}: the libraries of greeter", emptyList<String>(), greeter.libraries())
+    assertEquals(
+      "${mode.name}: the caches of app: $app",
+      listOf("app.kncache", systemCache, "greeter.kncache_abi"),
+      app.cacheDirectories(),
+    )
+    assertEquals(
+      "${mode.name}: the libraries of app: $app",
+      listOf(if (mode.headerKlibs) "greeter.header.klib" else "greeter.klib"),
+      app.libraries(),
+    )
+    val appAction = cacheActions.single { "  Target: //:app\n" in it }
+    assertFalse(
+      "${mode.name}: the cache action of app reads the code of greeter: $appAction",
+      Regex("greeter\\.kncache(?!_abi)").containsMatchIn(appAction.substringAfter("  Inputs: ")),
+    )
+
+    // A link reads the system cache, then the cache of every library below it, with their klibs.
+    val hello = arguments(links.single { "  Target: //:hello\n" in it })
+    assertEquals(
+      "${mode.name}: the system cache of hello: $hello",
+      systemCache,
+      hello.cacheDirectories().first(),
+    )
+    assertEquals(
+      "${mode.name}: the caches of hello: $hello",
+      setOf("greeter.kncache", "app.kncache"),
+      hello.cacheDirectories().drop(1).toSet(),
+    )
+    assertEquals(
+      "${mode.name}: the libraries of hello: $hello",
+      setOf("greeter.klib", "app.klib"),
+      hello.libraries().toSet(),
+    )
+    val greeterTest = arguments(links.single { "  Target: //:greeter_test\n" in it })
+    assertEquals(
+      "${mode.name}: the caches of greeter_test: $greeterTest",
+      listOf(systemCache, "greeter.kncache"),
+      greeterTest.cacheDirectories(),
+    )
   }
 
   companion object {
@@ -195,6 +377,23 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
           listOf("$SETTINGS:experimental_native_header_klibs=true"),
           buildToolsApi = true,
           headerKlibs = true,
+        ),
+        Mode(
+          "static caches",
+          listOf("$SETTINGS:experimental_native_static_caches=true"),
+          buildToolsApi = true,
+          headerKlibs = false,
+          staticCaches = true,
+        ),
+        Mode(
+          "static caches and header klibs",
+          listOf(
+            "$SETTINGS:experimental_native_static_caches=true",
+            "$SETTINGS:experimental_native_header_klibs=true",
+          ),
+          buildToolsApi = true,
+          headerKlibs = true,
+          staticCaches = true,
         ),
       )
   }

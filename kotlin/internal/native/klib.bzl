@@ -1,10 +1,12 @@
 """The actions every Kotlin/Native rule runs: konanc, through the KonanLauncher of the toolchain.
 
-kt_native_compile compiles sources into a klib, and kt_native_link links klibs into an executable,
-a test runner or a framework. The actions are hermetic and reproducible:
+kt_native_compile compiles sources into a klib, kt_native_cache compiles a klib into a static
+cache, its native code, and kt_native_link links klibs into an executable, a test runner or a
+framework, with the caches of those that have one. The actions are hermetic and reproducible:
 
 - their inputs are only the parts of the distribution their konan target needs (the toolchain's
-  compile_inputs), plus the link dependencies of the target when they link;
+  compile_inputs), plus the link dependencies of the target when they generate code, and its
+  system cache when they use caches;
 - konanc never downloads (airplaneMode) and writes only into the scratch directories next to its
   output, which the launcher deletes when the tool is done;
 - the paths konanc records (of the sources in a klib, in debug info) are relative to the execroot.
@@ -16,6 +18,7 @@ File, so the actions support path mapping (--experimental_output_paths=strip).
 load("//kotlin/internal/utils:utils.bzl", "utils")
 load("//src/main/starlark/core/plugin:providers.bzl", "KtCompilerPluginInfo")
 load(":providers.bzl", "KtKlibInfo")
+load(":targets.bzl", "konan_cache_host")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
 
 # KonanLauncher replaces it with the absolute working directory of the action, as konanc sees it.
@@ -98,17 +101,28 @@ def collect_compile_klib_deps(konan_target, deps):
     _check_klib_deps(konan_target, deps)
     return depset(transitive = [dep[KtKlibInfo].transitive_compile_klibs for dep in deps])
 
-def _konanc_args(ctx, tc, *, output, produce = None, klib_srcs = None, module_name = None, stage_link_deps = False):
+def _konanc_args(
+        ctx,
+        tc,
+        *,
+        output,
+        produce = None,
+        klib_srcs = None,
+        cache_abi = None,
+        module_name = None,
+        stage_link_deps = False):
     """The arguments every konanc action starts with: the launcher's own, then the common konanc ones.
 
     Args:
-      ctx: the context of a rule using the Kotlin/Native toolchain type.
+      ctx: the context of a rule or an aspect using the Kotlin/Native toolchain type.
       tc: the Kotlin/Native toolchain.
-      output: the File konanc produces, a directory for a framework.
-      produce: the konanc output kind of a link: program, framework or static; None for a klib
-        compilation.
+      output: the File konanc produces, a directory for a framework or a static cache.
+      produce: the konanc output kind of a link, program, framework or static, or static_cache;
+        None for a klib compilation.
       klib_srcs: the source Files of a klib compilation, which the launcher gets with its output and
         the toolchain's Build Tools API implementation; None for a link.
+      cache_abi: the directory the launcher writes the ABI of a static cache to, once konanc wrote
+        the cache to `output`; None for any other action.
       module_name: the module name, or None for none.
       stage_link_deps: whether the launcher stages the link dependencies of the konan target.
 
@@ -133,6 +147,10 @@ def _konanc_args(ctx, tc, *, output, produce = None, klib_srcs = None, module_na
         args.add("--klib-output", output)
         args.add_all(klib_srcs, before_each = "--source")
         args.add_all(tc.btapi_classpath, before_each = "--btapi-classpath")
+    if cache_abi != None:
+        args.add_all("--cache-output", outputs, expand_directories = False)
+        args.add_all("--cache-abi-output", [cache_abi], expand_directories = False)
+        args.add("--cache-host", konan_cache_host(tc.konan_target))
     args.add("--")
 
     if produce:
@@ -234,6 +252,79 @@ def kt_native_compile(
         progress_message = progress_message,
     )
 
+def kt_native_cache(
+        ctx,
+        *,
+        klib,
+        output,
+        abi_output,
+        klib_deps,
+        abi_caches,
+        progress_message,
+        complete_linkage = False):
+    """Registers the action compiling a klib into a static cache with konanc, for the konan target of the toolchain.
+
+    The cache is the native code of the klib, a static library, which a link reads instead of
+    compiling the klib (see kt_native_link). konanc builds it on the caches of the klibs it depends
+    on, of which it reads what the code is generated from, not the code: the action gets the ABI
+    trees of those caches, and the compile klibs of the deps, so it does not run again for a change
+    of the code of a dep alone. The toolchain must have static caches (its static_caches), whose
+    system cache holds the caches of the libraries of the distribution.
+
+    The launcher makes the cache independent of the executor and of the exec host, and writes its
+    ABI tree (see StaticCache.kt).
+
+    Args:
+      ctx: the context of a rule or an aspect using the Kotlin/Native toolchain type.
+      klib: the klib File to compile, a full klib.
+      output: the directory konanc writes the cache to, as `<unique_name>-cache`.
+      abi_output: the directory the launcher writes the ABI tree of the cache to.
+      klib_deps: a depset of the klibs `klib` depends on, transitively, as a compilation against
+        them reads them (see collect_compile_klib_deps).
+      abi_caches: a depset of the ABI trees of the caches of `klib_deps`: each of them has a cache.
+      progress_message: the progress message of the action.
+      complete_linkage: whether a declaration that `klib` uses and `klib_deps` lack fails the
+        action. konanc otherwise compiles the use into code that throws when it runs, as a link
+        does.
+    """
+    tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
+
+    args = _konanc_args(
+        ctx,
+        tc,
+        produce = "static_cache",
+        output = output,
+        cache_abi = abi_output,
+        stage_link_deps = True,
+    )
+
+    # Debug code, as in the system cache the cache is built on, <target>-gSTATIC-system.
+    args.add("-g")
+    if complete_linkage:
+        args.add("-Xpartial-linkage-loglevel=error")
+
+    # konanc looks the klib up among its libraries by its absolute path.
+    args.add(klib, format = "-Xadd-cache=" + EXECROOT_PLACEHOLDER + "/%s")
+
+    # The first cache directory is the one konanc writes to.
+    args.add_all([output], format_each = "-Xcache-directory=%s", expand_directories = False)
+    args.add("-Xcache-directory=" + tc.static_caches.dir)
+    args.add_all(abi_caches, format_each = "-Xcache-directory=%s", expand_directories = False)
+    args.add_all(klib_deps, before_each = "-l")
+
+    _run_konanc(
+        ctx,
+        tc,
+        args = args,
+        inputs = depset(
+            [klib],
+            transitive = [klib_deps, abi_caches, tc.static_caches.files, tc.compile_inputs, tc.konan_deps.files],
+        ),
+        outputs = [output, abi_output],
+        mnemonic = "KotlinNativeStaticCache",
+        progress_message = progress_message,
+    )
+
 def kt_native_link(
         ctx,
         *,
@@ -243,6 +334,7 @@ def kt_native_link(
         progress_message,
         main_klib = None,
         export_klibs = depset(),
+        caches = None,
         extra_args = [],
         extra_outputs = [],
         opts = []):
@@ -262,6 +354,11 @@ def kt_native_link(
         link (the entry point, the tests of a test runner); None to link `klib_deps` only.
       export_klibs: a depset of klib Files of `klib_deps` a framework exports. konanc matches
         them by the path of their -l argument, so they must be Files of `klib_deps`.
+      caches: a depset of the static caches of klibs of `klib_deps` (see kt_native_cache), whose
+        code the link takes from them, with that of the libraries of the distribution from the
+        system cache of the toolchain, which must have static caches. It compiles the other klibs.
+        A cache is among them with those of the klibs its klib depends on. None links without
+        caches: it compiles every klib.
       extra_args: the konanc options of the rule, e.g. -generate-test-runner.
       extra_outputs: the Files konanc writes next to `output`, e.g. the C header of a static library,
         `lib<name>_api.h`.
@@ -281,6 +378,11 @@ def kt_native_link(
         args.add(main_klib, format = "-Xinclude=" + EXECROOT_PLACEHOLDER + "/%s")
     args.add_all(klib_deps, before_each = "-l")
     args.add_all(export_klibs, format_each = "-Xexport-library=%s")
+    cache_inputs = []
+    if caches != None:
+        args.add("-Xcache-directory=" + tc.static_caches.dir)
+        args.add_all(caches, format_each = "-Xcache-directory=%s", expand_directories = False)
+        cache_inputs = [caches, tc.static_caches.files]
     args.add_all(opts)
     args.add_all("-o", [output], expand_directories = False)
 
@@ -290,7 +392,7 @@ def kt_native_link(
         args = args,
         inputs = depset(
             [main_klib] if main_klib else [],
-            transitive = [klib_deps, tc.compile_inputs, tc.konan_deps.files],
+            transitive = [klib_deps, tc.compile_inputs, tc.konan_deps.files] + cache_inputs,
         ),
         outputs = [output] + extra_outputs,
         mnemonic = "KotlinNativeLink",

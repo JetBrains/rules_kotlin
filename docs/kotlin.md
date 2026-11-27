@@ -707,6 +707,11 @@ Multiplatform library on Maven for `linux_x64`; its deps and exports are klibs o
 A consumer of another konan target fails. The cinterop klibs of a library are imports of their own,
 deps of the import of its main klib, so they follow it wherever it is compiled against or linked.
 
+With `--@rules_kotlin//kotlin/settings:experimental_native_static_caches=true`, a link of the klib
+reads its static cache, like that of a kt_native_library. The cache is built from the klib and the
+klibs of its deps and exports, which have to name every klib it depends on. The tag
+`kt_native_static_cache_incompatible` turns it off.
+
 **ATTRIBUTES**
 
 
@@ -744,7 +749,7 @@ dependencies of the target must be staged: see kotlin_native.targets(...).
 | <a id="kt_native_binary-deps"></a>deps |  The klibs to link, e.g. kt_native_library targets, which the srcs compile against. They are for the same konan target.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_binary-srcs"></a>srcs |  Kotlin sources.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_binary-data"></a>data |  Files the executable reads when it runs, with their own runfiles. They are in its runfiles tree, where `bazel run` and `bazel test` start it: a file of the main repository is at its path from the root of the workspace, e.g. `testdata/input.txt`.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
-| <a id="kt_native_binary-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`.   | List of strings | optional |  `[]`  |
+| <a id="kt_native_binary-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which are debug code. The caches are compiled with the options of the rules alone: an option that changes the code konanc generates reaches the code the link compiles, not the code of the caches.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_binary-module_name"></a>module_name |  The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived from the label, as for the JVM rules.   | String | optional |  `""`  |
 | <a id="kt_native_binary-opts"></a>opts |  More konanc options of the compilation of the srcs, e.g. `-opt-in=kotlin.ExperimentalStdlibApi`.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_binary-plugins"></a>plugins |  Kotlin compiler plugins (kt_compiler_plugin) to run during the compilation of the srcs. The Kotlin/Native compiler loads them in the embeddable compiler dialect.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
@@ -806,7 +811,7 @@ A swift_library then depends on `:Shared_import` and imports the module `Shared`
 | <a id="kt_native_framework-srcs"></a>srcs |  Kotlin sources.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_framework-bundle_id"></a>bundle_id |  The CFBundleIdentifier of the framework; by default the compiler derives one from the sources.   | String | optional |  `""`  |
 | <a id="kt_native_framework-exports"></a>exports |  Klibs whose API the framework exports in its header, with their own exports (see transitive_exports). They are deps of the framework too.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
-| <a id="kt_native_framework-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`.   | List of strings | optional |  `[]`  |
+| <a id="kt_native_framework-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which are debug code. The caches are compiled with the options of the rules alone: an option that changes the code konanc generates reaches the code the link compiles, not the code of the caches.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_framework-module_name"></a>module_name |  The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived from the label, as for the JVM rules.   | String | optional |  `""`  |
 | <a id="kt_native_framework-opts"></a>opts |  More konanc options of the compilation of the srcs, e.g. `-opt-in=kotlin.ExperimentalStdlibApi`.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_framework-plugins"></a>plugins |  Kotlin compiler plugins (kt_compiler_plugin) to run during the compilation of the srcs. The Kotlin/Native compiler loads them in the embeddable compiler dialect.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
@@ -834,6 +839,12 @@ writes `<name>.header.klib`, the declarations of the klib without function bodie
 of the dependents read it instead of the klib, so an edit that leaves the declarations unchanged
 does not recompile them; links read the klib. The tag `kt_native_header_klib_incompatible` turns it
 off for the library. See CompileAvoidance.md.
+
+With `--@rules_kotlin//kotlin/settings:experimental_native_static_caches=true`, a link of the library
+reads its static cache, `<name>.kncache`: its native code, compiled once in an action of its own,
+for a konan target whose Kotlin/Native distribution has the caches of its libraries. The tag
+`kt_native_static_cache_incompatible` turns it off for the library and for the libraries that
+depend on it, which the link then compiles. See "Static caches" in docs/kmp.md.
 
 **ATTRIBUTES**
 
@@ -897,7 +908,7 @@ Bazel then fails it when it has a `shard_count`.
 | <a id="kt_native_test-env"></a>env |  Environment variables to set when the test runs. The values are subject to `$(location)` expansion over the data, and to "Make variable" substitution.   | <a href="https://bazel.build/rules/lib/core/dict">Dictionary: String -> String</a> | optional |  `{}`  |
 | <a id="kt_native_test-env_inherit"></a>env_inherit |  Environment variables the test inherits from the environment `bazel test` runs in.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_test-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_test` that the srcs refine: the test sources of the groups above the konan target in its hierarchy, e.g. `common`, `native` and `apple`, and those it shares with other groups or platforms. `kt_multiplatform_test` sets it from the sources of each group and platform; it is not set by hand. The Kotlin sources of the fragments, and of the fragments they refine, compile with the srcs in one compilation (`-Xmulti-platform`), against the deps and the associates, so the `actual` declarations of the srcs implement the `expect` ones of the fragments; the srcs are the leaf fragment, named after the konan target, and may be empty. The test runner runs the tests of the fragments too.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
-| <a id="kt_native_test-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`.   | List of strings | optional |  `[]`  |
+| <a id="kt_native_test-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which are debug code. The caches are compiled with the options of the rules alone: an option that changes the code konanc generates reaches the code the link compiles, not the code of the caches.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_test-module_name"></a>module_name |  The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived from the label, as for the JVM rules.   | String | optional |  `""`  |
 | <a id="kt_native_test-opts"></a>opts |  More konanc options of the compilation of the srcs, e.g. `-opt-in=kotlin.ExperimentalStdlibApi`.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_test-plugins"></a>plugins |  Kotlin compiler plugins (kt_compiler_plugin) to run during the compilation of the srcs. The Kotlin/Native compiler loads them in the embeddable compiler dialect.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
@@ -970,7 +981,7 @@ of a bundle with Kotlin tests alone sets `collect_code_coverage = False`, or the
 | <a id="kt_native_xctest_library-srcs"></a>srcs |  Kotlin sources with the tests.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_xctest_library-associates"></a>associates |  kt_native_library targets whose internal declarations the srcs see. They are deps of the library too. The srcs compile against their header klibs when they write one (see the build setting experimental_native_header_klibs): a header klib keeps internal declarations.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_xctest_library-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_test` that the srcs refine, as for `kt_native_test`: `kt_multiplatform_test` sets it, it is not set by hand. The test bundle runs the tests of the fragments too.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
-| <a id="kt_native_xctest_library-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`.   | List of strings | optional |  `[]`  |
+| <a id="kt_native_xctest_library-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which are debug code. The caches are compiled with the options of the rules alone: an option that changes the code konanc generates reaches the code the link compiles, not the code of the caches.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_xctest_library-module_name"></a>module_name |  The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived from the label, as for the JVM rules.   | String | optional |  `""`  |
 | <a id="kt_native_xctest_library-opts"></a>opts |  More konanc options of the compilation of the srcs, e.g. `-opt-in=kotlin.ExperimentalStdlibApi`.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_xctest_library-plugins"></a>plugins |  Kotlin compiler plugins (kt_compiler_plugin) to run during the compilation of the srcs. The Kotlin/Native compiler loads them in the embeddable compiler dialect.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |

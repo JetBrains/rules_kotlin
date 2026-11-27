@@ -16,6 +16,7 @@ kt_bootstrap_library(
     srcs = [
         "BtapiKlibCompiler.kt",
         "KonanLauncher.kt",
+        "StaticCache.kt",
     ],
     visibility = ["//src:__subpackages__"],
     deps = [":kotlin_native_build_tools_api"],

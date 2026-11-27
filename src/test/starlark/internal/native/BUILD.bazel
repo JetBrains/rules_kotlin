@@ -1,4 +1,5 @@
 load(":binary_test.bzl", "native_binary_test_suite")
+load(":cache_test.bzl", "native_cache_test_suite")
 load(":common.bzl", "define_fake_toolchains")
 load(":framework_test.bzl", "native_framework_test_suite")
 load(":import_test.bzl", "native_import_test_suite")
@@ -28,3 +29,5 @@ native_framework_test_suite(name = "native_framework_tests")
 native_sourceless_test_suite(name = "native_sourceless_tests")
 
 native_xctest_test_suite(name = "native_xctest_tests")
+
+native_cache_test_suite(name = "native_cache_tests")

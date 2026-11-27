@@ -11,9 +11,12 @@ load(
     "DEP_NAMES",
     "FAKE_HOST",
     "HOME",
+    "SYSTEM_CACHE",
+    "SYSTEM_CACHE_FILE",
     "not_on_windows",
     "with_header_klibs",
     "with_native_btapi",
+    "with_static_caches",
 )
 
 def _toolchain_info_test_impl(ctx):
@@ -51,8 +54,9 @@ def _toolchain_info_test_impl(ctx):
     asserts.equals(env, {}, info.action_env)
     asserts.equals(env, {}, info.execution_requirements)
 
-    # Header klibs are off by default.
+    # Header klibs and static caches are off by default.
     asserts.false(env, info.header_klibs)
+    asserts.equals(env, None, info.static_caches)
 
     # The Build Tools API is on by default: klib compilations load the runtime of the release.
     asserts.equals(env, BTAPI_RUNTIME, [f.path for f in info.btapi_classpath.to_list()])
@@ -72,6 +76,34 @@ def _header_klibs_toolchain_info_test_impl(ctx):
 
     info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
     asserts.true(env, info.header_klibs)
+
+    return analysistest.end(env)
+
+def _static_caches_toolchain_info_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
+    asserts.equals(env, SYSTEM_CACHE % "linux_arm64", info.static_caches.dir)
+    asserts.equals(
+        env,
+        [SYSTEM_CACHE_FILE % "linux_arm64"],
+        [f.path for f in info.static_caches.files.to_list()],
+    )
+
+    # The compilation of a klib still reads no cache.
+    asserts.equals(
+        env,
+        [],
+        [f.path for f in info.compile_inputs.to_list() if "/klib/cache/" in f.path],
+    )
+
+    return analysistest.end(env)
+
+def _no_static_caches_toolchain_info_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
+    asserts.equals(env, None, info.static_caches)
 
     return analysistest.end(env)
 
@@ -97,6 +129,17 @@ unstaged_toolchain_info_test = analysistest.make(_unstaged_toolchain_info_test_i
 header_klibs_toolchain_info_test = analysistest.make(
     _header_klibs_toolchain_info_test_impl,
     config_settings = with_header_klibs({}),
+)
+
+static_caches_toolchain_info_test = analysistest.make(
+    _static_caches_toolchain_info_test_impl,
+    config_settings = with_static_caches({}),
+)
+
+# With static caches on, but no system cache for the target or no link dependencies to compile one with.
+no_static_caches_toolchain_info_test = analysistest.make(
+    _no_static_caches_toolchain_info_test_impl,
+    config_settings = with_static_caches({}),
 )
 
 # With the Build Tools API on (the default) but a release without a runtime, or with it off.
@@ -145,12 +188,34 @@ def native_toolchain_test_suite(name):
         target_compatible_with = not_on_windows(),
     )
 
+    # The toolchain reads the build setting experimental_native_static_caches, and has no caches
+    # for a target without a system cache or without staged link dependencies, whatever the
+    # setting says: the fake macos_arm64 has a system cache and is not staged.
+    static_caches_toolchain_info_test(
+        name = "static_caches_toolchain_info_test",
+        target_under_test = ":fake_linux_arm64_toolchain_impl",
+        target_compatible_with = not_on_windows(),
+    )
+    no_static_caches_toolchain_info_test(
+        name = "static_caches_without_system_cache_toolchain_info_test",
+        target_under_test = ":fake_linux_arm64_without_system_cache_toolchain_impl",
+        target_compatible_with = not_on_windows(),
+    )
+    no_static_caches_toolchain_info_test(
+        name = "static_caches_unstaged_toolchain_info_test",
+        target_under_test = ":fake_macos_arm64_toolchain_impl",
+        target_compatible_with = not_on_windows(),
+    )
+
     native.test_suite(
         name = name,
         tests = [
             ":btapi_off_toolchain_info_test",
             ":btapi_without_runtime_toolchain_info_test",
             ":header_klibs_toolchain_info_test",
+            ":static_caches_toolchain_info_test",
+            ":static_caches_unstaged_toolchain_info_test",
+            ":static_caches_without_system_cache_toolchain_info_test",
             ":toolchain_info_test",
             ":unstaged_toolchain_info_test",
         ],

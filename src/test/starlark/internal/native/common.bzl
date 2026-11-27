@@ -6,6 +6,8 @@ stages them, and macos_arm64, whose bundle does not. A test transitions to the p
 target and adds the fake toolchain of that target (see for_target). The two jars of
 testdata/btapi_runtime stand in for the Build Tools API runtime repository of the release, and
 fake_linux_arm64_without_btapi_toolchain is the linux_arm64 one of a release without a runtime.
+The distribution has a system cache for each of the three targets, and
+fake_linux_arm64_without_system_cache_toolchain is the linux_arm64 one of a distribution without.
 
 fake_ios_simulator_arm64_cc_toolchain stands in for the C++ toolchain apple_support registers on a
 Mac: it compiles Objective-C, which kt_native_xctest_library needs, on any host (see
@@ -41,6 +43,10 @@ DEPS = PACKAGE + "/testdata/konan_deps"
 DEP_NAMES = ["gcc-fixture", "libffi-fixture", "llvm-fixture"]
 AIRPLANE_MODE = "-Xoverride-konan-properties=airplaneMode=true"
 NO_LIGHT_DEBUG = "-Xadd-light-debug=disable"
+
+# The directory and the one file of the fake system cache of a konan target.
+SYSTEM_CACHE = HOME + "/klib/cache/%s-gSTATIC-system"
+SYSTEM_CACHE_FILE = SYSTEM_CACHE + "/stdlib-cache/marker"
 
 # The jars of the fake Build Tools API runtime, in the order of the toolchain's btapi_classpath.
 BTAPI_RUNTIME = [
@@ -81,6 +87,12 @@ def with_header_klibs(config_settings):
     """`config_settings` with the build setting experimental_native_header_klibs on."""
     settings = dict(config_settings)
     settings[str(Label("//kotlin/settings:experimental_native_header_klibs"))] = True
+    return settings
+
+def with_static_caches(config_settings):
+    """`config_settings` with the build setting experimental_native_static_caches on."""
+    settings = dict(config_settings)
+    settings[str(Label("//kotlin/settings:experimental_native_static_caches"))] = True
     return settings
 
 def with_native_btapi(config_settings, enabled):
@@ -192,7 +204,7 @@ fake_cc_toolchain_config = rule(
     provides = [CcToolchainConfigInfo],
 )
 
-def _define_fake_toolchain(name, target, btapi_runtime):
+def _define_fake_toolchain(name, target, btapi_runtime = ":fake_btapi_runtime", system_cache = None):
     define_kt_native_toolchain(
         name = name,
         konan_target = target,
@@ -202,6 +214,7 @@ def _define_fake_toolchain(name, target, btapi_runtime):
         stdlib = "//%s/testdata/konan_home:stdlib" % PACKAGE,
         platform_libs = "//%s/testdata/konan_home:platform_%s" % (PACKAGE, target),
         konan_deps = "//%s/testdata/konan_deps:%s" % (PACKAGE, target),
+        system_cache = "//%s/testdata/konan_home:%s" % (PACKAGE, system_cache or "system_cache_" + target),
         btapi_runtime = btapi_runtime,
         exec_compatible_with = [],
         target_compatible_with = KONAN_TARGETS[target].constraints,
@@ -211,7 +224,8 @@ def _define_fake_toolchain(name, target, btapi_runtime):
 def define_fake_toolchains():
     """Declares fake_<target>_toolchain for ios_simulator_arm64, linux_arm64 and macos_arm64, over the trees of testdata/.
 
-    Also declares fake_linux_arm64_without_btapi_toolchain, of a release without a Build Tools API runtime, and
+    Also declares fake_linux_arm64_without_btapi_toolchain, of a release without a Build Tools API runtime,
+    fake_linux_arm64_without_system_cache_toolchain, of a distribution without static caches for the target, and
     fake_ios_simulator_arm64_cc_toolchain, a C++ toolchain for ios_simulator_arm64.
     """
     native.filegroup(
@@ -220,8 +234,17 @@ def define_fake_toolchains():
     )
     native.filegroup(name = "fake_empty_btapi_runtime")
     for target in ["ios_simulator_arm64", "linux_arm64", "macos_arm64"]:
-        _define_fake_toolchain("fake_%s_toolchain" % target, target, ":fake_btapi_runtime")
-    _define_fake_toolchain("fake_linux_arm64_without_btapi_toolchain", "linux_arm64", ":fake_empty_btapi_runtime")
+        _define_fake_toolchain("fake_%s_toolchain" % target, target)
+    _define_fake_toolchain(
+        "fake_linux_arm64_without_btapi_toolchain",
+        "linux_arm64",
+        btapi_runtime = ":fake_empty_btapi_runtime",
+    )
+    _define_fake_toolchain(
+        "fake_linux_arm64_without_system_cache_toolchain",
+        "linux_arm64",
+        system_cache = "no_system_cache",
+    )
 
     native.filegroup(name = "fake_cc_toolchain_files")
     fake_cc_toolchain_config(name = "fake_cc_toolchain_config")

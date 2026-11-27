@@ -359,6 +359,58 @@ class KonanLauncherTest {
   }
 
   @Test
+  fun finishesTheStaticCachesOfASuccessfulTool() {
+    val metadata = writeCache()
+
+    val result =
+      launch(
+        "-produce",
+        "static_cache",
+        cache =
+          listOf("--cache-output", CACHE_DIR, "--cache-abi-output", CACHE_ABI_DIR) +
+            listOf("--cache-host", "macos_arm64"),
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(String(Files.readAllBytes(metadata), UTF_8))
+      .isEqualTo("host=macos_arm64\ntarget=macos_arm64\n")
+    val abi = execroot.resolve(CACHE_ABI_DIR).resolve("greeter-cache")
+    assertThat(Files.readAllBytes(abi.resolve("ir/class_fields")).toList())
+      .containsExactly(1.toByte(), 2.toByte())
+    assertThat(Files.size(abi.resolve("bin/libgreeter-cache.a"))).isEqualTo(0)
+    assertThat(Files.exists(abi.resolve("metadata.properties"))).isFalse()
+  }
+
+  @Test
+  fun createsTheDirectoriesOfTheStaticCaches() {
+    val result =
+      launch(cache = listOf("--cache-output", CACHE_DIR, "--cache-abi-output", CACHE_ABI_DIR))
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(Files.isDirectory(execroot.resolve(CACHE_DIR))).isTrue()
+    assertThat(Files.isDirectory(execroot.resolve(CACHE_ABI_DIR))).isTrue()
+  }
+
+  @Test
+  fun leavesTheStaticCachesOfAFailedTool() {
+    val metadata = writeCache()
+
+    val result =
+      launch(
+        "-fail",
+        cache =
+          listOf("--cache-output", CACHE_DIR, "--cache-abi-output", CACHE_ABI_DIR) +
+            listOf("--cache-host", "macos_arm64"),
+      )
+
+    // What a failed konanc left of a cache is no output of the action: nothing reads it.
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    assertThat(String(Files.readAllBytes(metadata), UTF_8))
+      .isEqualTo("host=linux_x64\ntarget=macos_arm64\n")
+    assertThat(Files.exists(execroot.resolve(CACHE_ABI_DIR))).isFalse()
+  }
+
+  @Test
   fun keepsAPathWithSpacesInOneArgument() {
     // A file name with spaces is a valid Bazel label: the path is one argument of the compiler, as
     // a source and in the fragment flag that must name the same path.
@@ -401,6 +453,18 @@ class KonanLauncherTest {
       listOf("--tool", "konanc") + valid +
         listOf("--klib-output", "a.klib", "--klib-output", "b.klib", "--") to
         "--klib-output is given twice",
+      listOf("--tool", "klib") + valid + listOf("--cache-output", CACHE_DIR, "--") to
+        "--cache-output needs --tool konanc",
+      listOf("--tool", "konanc") + valid +
+        listOf("--klib-output", "a.klib", "--cache-output", CACHE_DIR, "--") to
+        "--cache-output and --klib-output are given together",
+      listOf("--tool", "konanc") + valid + listOf("--cache-abi-output", CACHE_ABI_DIR, "--") to
+        "--cache-abi-output needs --cache-output",
+      listOf("--tool", "konanc") + valid + listOf("--cache-host", "macos_arm64", "--") to
+        "--cache-host needs --cache-output",
+      listOf("--tool", "konanc") + valid +
+        listOf("--cache-output", "a.kncache", "--cache-output", "b.kncache", "--") to
+        "--cache-output is given twice",
     ).forEach { (args, message) ->
       val result = launchWith(args)
 
@@ -493,16 +557,34 @@ class KonanLauncherTest {
 
   private fun report(): List<String> = Files.readAllLines(execroot.resolve("report.txt"), UTF_8)
 
-  /** Launches [tool] with the tool arguments of a konanc action and [toolArgs]. */
+  /** Writes the static cache of a library as konanc would, and returns its metadata. */
+  private fun writeCache(): Path {
+    val cache = execroot.resolve(CACHE_DIR).resolve("greeter-cache")
+    Files.createDirectories(cache.resolve("ir"))
+    Files.createDirectories(cache.resolve("bin"))
+    Files.write(cache.resolve("ir/class_fields"), byteArrayOf(1, 2))
+    Files.write(cache.resolve("bin/libgreeter-cache.a"), byteArrayOf(3, 4))
+    return Files.write(
+      cache.resolve("metadata.properties"),
+      "host=linux_x64\ntarget=macos_arm64\n".toByteArray(UTF_8),
+    )
+  }
+
+  /**
+   * Launches [tool] with the tool arguments of a konanc action and [toolArgs], and with the
+   * launcher arguments of an action that builds static caches, [cache].
+   */
   private fun launch(
     vararg toolArgs: String,
     tool: String = "konanc",
     stagedDeps: List<String> = emptyList(),
+    cache: List<String> = emptyList(),
   ): Result =
     launchWith(
       listOf("--tool", tool, "--konan-home", "dist") +
         listOf("--data-dir", DATA_DIR, "--auto-cache-dir", AUTO_CACHE_DIR) +
         stagedDeps.flatMap { listOf("--staged-deps", it) } +
+        cache +
         "--" +
         listOf(
           "-Xkonan-data-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$DATA_DIR",
@@ -551,5 +633,7 @@ class KonanLauncherTest {
   private companion object {
     const val DATA_DIR = "out/hello.klib.konan_data"
     const val AUTO_CACHE_DIR = "out/hello.klib.konan_cache"
+    const val CACHE_DIR = "out/greeter.kncache"
+    const val CACHE_ABI_DIR = "out/greeter.kncache_abi"
   }
 }

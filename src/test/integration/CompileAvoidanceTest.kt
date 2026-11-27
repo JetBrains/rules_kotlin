@@ -3,10 +3,12 @@ package io.bazel.kotlin.integration
 import com.google.protobuf.Struct
 import com.google.protobuf.util.JsonFormat
 import io.bazel.kotlin.test.BazelIntegrationTestBase
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URI
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.nio.file.Paths
 import kotlin.io.path.createDirectories
@@ -21,6 +23,12 @@ import kotlin.io.path.writeText
  * enabled, edits the library and builds them again. An edit to a private body leaves the ABI jar
  * and the header klib of the library unchanged, so the compilations of the dependents stay cached;
  * a public signature edit changes both, and the dependents recompile.
+ *
+ * A Kotlin/Native binary links the dependent with `experimental_native_static_caches` enabled.
+ * Where the konan target of the host has static caches, an edit to a private body that uses the
+ * same declarations compiles the cache of the library again and keeps the one of the dependent,
+ * which is built on the header klib and on the ABI tree of the cache of the library; the binary
+ * prints what the edit changed.
  */
 class CompileAvoidanceTest : BazelIntegrationTestBase() {
   /** The actions a build ran, as (mnemonic, label), and the files of its targets by name. */
@@ -85,11 +93,17 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
     // A persistent repository cache keeps the compilers and the Kotlin/Native distribution.
     val repositoryCache = System.getenv("RULES_KOTLIN_REPOSITORY_CACHE")
 
+    // Link dependencies are staged for the konan target of the host only.
+    val hostTarget =
+      if (System.getProperty("os.name").lowercase().contains("mac")) "macos_arm64" else "linux_x64"
+
     workspace.resolve("MODULE.bazel").writeText(
       """
       module(name = "compile_avoidance")
       bazel_dep(name = "rules_kotlin", version = "2.2.0")
       register_toolchains("//:kotlin_toolchain")
+      kotlin_native = use_extension("@rules_kotlin//src/main/starlark/core/repositories:native.bzl", "kotlin_native")
+      kotlin_native.targets(targets = ["$hostTarget"])
       """.trimIndent(),
     )
     workspace.resolve("BUILD.bazel").writeText(
@@ -97,7 +111,7 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
       load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain")
       load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
       load("@rules_kotlin//kotlin:kmp.bzl", "kt_multiplatform_library")
-      load("@rules_kotlin//kotlin:native.bzl", "kt_native_library")
+      load("@rules_kotlin//kotlin:native.bzl", "kt_native_binary", "kt_native_library")
 
       define_kt_toolchain(
           name = "kotlin_toolchain",
@@ -127,6 +141,13 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
           srcs = ["App.kt"],
           deps = [":lib"],
       )
+
+      # Links app_native and lib_native, from their static caches where the host target has them.
+      kt_native_binary(
+          name = "hello",
+          srcs = ["Hello.kt"],
+          deps = [":app_native"],
+      )
       """.trimIndent(),
     )
     workspace.resolve("App.kt").writeText(
@@ -137,6 +158,15 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
       import lib.greet
 
       fun conversation(name: String): String = greet(name) + " " + farewell(name)
+      """.trimIndent(),
+    )
+    workspace.resolve("Hello.kt").writeText(
+      """
+      import app.conversation
+
+      fun main() {
+          println(conversation("native"))
+      }
       """.trimIndent(),
     )
     val greeter = workspace.resolve("Greeter.kt")
@@ -166,6 +196,7 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
           "--tool_java_runtime_version=remotejdk_21",
           *listOfNotNull(repositoryCache?.let { "--repository_cache=$it" }).toTypedArray(),
           "--@rules_kotlin//kotlin/settings:experimental_native_header_klibs=true",
+          "--@rules_kotlin//kotlin/settings:experimental_native_static_caches=true",
           "--build_event_json_file=$log",
           "--build_event_publish_all_actions",
           *flags,
@@ -190,10 +221,51 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
     val baselineHeader = header.readBytes()
     val baselineAbiJar = abiJar.readBytes()
 
+    // The distribution of a macOS host has static caches for its own target. The one of a Linux
+    // host may have none: the link then compiles every klib, and there is no cache to keep.
+    val hello = baseline.file("hello.kexe")
+    val cached = baseline.ran(LIBRARY_CACHE)
+    if (hostTarget == "macos_arm64") {
+      assertTrue("The baseline should run $LIBRARY_CACHE: $baseline", cached)
+    }
+    assertEquals(
+      "The baseline should run $DEPENDENT_CACHE with $LIBRARY_CACHE: $baseline",
+      cached,
+      baseline.ran(DEPENDENT_CACHE),
+    )
+    assertEquals("Hello, NATIVE! Goodbye, native.", run(hello))
+
+    // Another body of a private function, of the same length: the library recompiles and its
+    // cache with it, while its dependents and the cache of the Kotlin/Native one stay, and the
+    // link reads both caches.
+    source = source.replace("name.uppercase()", "name.lowercase()")
+    greeter.writeText(source)
+    val sameLengthEdit = build("same_length_private_body")
+    for (action in LIBRARY_COMPILES + LINK) {
+      assertTrue(
+        "An edit to a private body should rerun $action: $sameLengthEdit",
+        sameLengthEdit.ran(action),
+      )
+    }
+    for (action in DEPENDENT_COMPILES + DEPENDENT_CACHE) {
+      assertFalse(
+        "An edit to a private body should not rerun $action: $sameLengthEdit",
+        sameLengthEdit.ran(action),
+      )
+    }
+    assertEquals(
+      "An edit to a private body should rerun $LIBRARY_CACHE where it ran: $sameLengthEdit",
+      cached,
+      sameLengthEdit.ran(LIBRARY_CACHE),
+    )
+    assertEquals("Hello, native! Goodbye, native.", run(hello))
+
     // A longer body of a private function: the library recompiles, its dependents do not. Its
     // Kotlin/Native compilation runs outside the sandbox this time, which must not change the
-    // header klib either.
-    source = source.replace("name.uppercase()", "name.trim().uppercase()")
+    // header klib either. The body now calls a function of another file of the standard library,
+    // which the cache of the library lists for the caches built on it (bin/bitcode_deps): the
+    // cache of the dependent may be compiled again, so only what the binary prints is checked.
+    source = source.replace("name.lowercase()", "name.trim().uppercase()")
     greeter.writeText(source)
     val privateEdit = build("private_body", "--strategy=KotlinNativeKlibCompile=local")
     for (action in LIBRARY_COMPILES) {
@@ -220,8 +292,10 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
       "An edit to a private body should not change lib_jvm.abi.jar",
       baselineAbiJar.contentEquals(abiJar.readBytes()),
     )
+    assertEquals("Hello, NATIVE! Goodbye, native.", run(hello))
 
-    // A public signature: the header klib and the ABI jar change, and the dependents recompile.
+    // A public signature: the header klib and the ABI jar change, and the dependents recompile,
+    // and so do the caches.
     source =
       source.replace(
         "fun farewell(name: String): String = \"Goodbye, \" + name + \".\"",
@@ -229,12 +303,20 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
       )
     greeter.writeText(source)
     val publicEdit = build("public_signature")
-    for (action in LIBRARY_COMPILES + DEPENDENT_COMPILES) {
+    for (action in LIBRARY_COMPILES + DEPENDENT_COMPILES + LINK) {
       assertTrue(
         "A public signature edit should rerun $action: $publicEdit",
         publicEdit.ran(action),
       )
     }
+    for (action in listOf(LIBRARY_CACHE, DEPENDENT_CACHE)) {
+      assertEquals(
+        "A public signature edit should rerun $action where it ran: $publicEdit",
+        cached,
+        publicEdit.ran(action),
+      )
+    }
+    assertEquals("Hello, NATIVE! Goodbye, native.", run(hello))
     assertFalse(
       "A public signature edit should change lib_native.header.klib",
       baselineHeader.contentEquals(header.readBytes()),
@@ -243,6 +325,14 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
       "A public signature edit should change lib_jvm.abi.jar",
       baselineAbiJar.contentEquals(abiJar.readBytes()),
     )
+  }
+
+  /** Runs the Kotlin/Native program [binary], and returns the line it prints. */
+  private fun run(binary: Path): String {
+    val process = ProcessBuilder(binary.toString()).redirectErrorStream(true).start()
+    val output = process.inputStream.readBytes().toString(UTF_8)
+    assertEquals("The exit code of $binary, which printed: $output", 0, process.waitFor())
+    return output.trim()
   }
 
   companion object {
@@ -257,7 +347,8 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
       fun farewell(name: String): String = "Goodbye, " + name + "."
       """.trimIndent() + "\n"
 
-    private val TARGETS = arrayOf("//:lib_jvm", "//:lib_native", "//:app_jvm", "//:app_native")
+    private val TARGETS =
+      arrayOf("//:lib_jvm", "//:lib_native", "//:app_jvm", "//:app_native", "//:hello")
 
     private val LIBRARY_COMPILES =
       listOf(
@@ -270,5 +361,10 @@ class CompileAvoidanceTest : BazelIntegrationTestBase() {
         "KotlinCompile" to "//:app_jvm",
         "KotlinNativeKlibCompile" to "//:app_native",
       )
+
+    // The static caches of the two Kotlin/Native libraries, and the link that reads them.
+    private val LIBRARY_CACHE = "KotlinNativeStaticCache" to "//:lib_native"
+    private val DEPENDENT_CACHE = "KotlinNativeStaticCache" to "//:app_native"
+    private val LINK = "KotlinNativeLink" to "//:hello"
   }
 }

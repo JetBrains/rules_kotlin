@@ -13,6 +13,7 @@ load(
     "APPLE_VENDOR_CONSTRAINT",
     "EXEC_HOSTS",
     "KONAN_TARGETS",
+    "konan_cache_host",
     "konan_platform_constraints",
 )
 load(
@@ -86,6 +87,24 @@ def _every_target_has_an_exec_host_test(ctx):
     for target in KONAN_TARGETS:
         hosts = [key for key, host in EXEC_HOSTS.items() if target in host.targets]
         asserts.true(env, len(hosts) > 0, target)
+
+    return unittest.end(env)
+
+def _cache_host_does_not_depend_on_the_exec_host_test(ctx):
+    """The static caches of a target name one host: the target where it is an exec host, else one that builds it."""
+    env = unittest.begin(ctx)
+
+    asserts.equals(
+        env,
+        {
+            "ios_arm64": "macos_arm64",
+            "ios_simulator_arm64": "macos_arm64",
+            "linux_arm64": "linux_x64",
+            "linux_x64": "linux_x64",
+            "macos_arm64": "macos_arm64",
+        },
+        {target: konan_cache_host(target) for target in KONAN_TARGETS},
+    )
 
     return unittest.end(env)
 
@@ -878,7 +897,7 @@ def _config_stages_no_target_on_request_test(ctx):
     return unittest.end(env)
 
 def _compiler_build_file_declares_the_trees_test(ctx):
-    """The distribution BUILD file exposes konan/, the stdlib and each target's platform libraries."""
+    """The distribution BUILD file exposes konan/, the stdlib and each target's platform libraries and system cache."""
     env = unittest.begin(ctx)
 
     build_file = kotlin_native_compiler_build_file(["linux_arm64", "linux_x64"])
@@ -889,8 +908,13 @@ def _compiler_build_file_declares_the_trees_test(ctx):
         'path = "klib/common/stdlib"',
         'name = "platform_linux_arm64"',
         'path = "klib/platform/linux_x64"',
+        'name = "system_cache_linux_arm64"',
+        '["klib/cache/linux_x64-gSTATIC-system/**"]',
     ]:
         asserts.true(env, expected in build_file, expected)
+
+    # The system cache of a target is a filegroup apart from the tree, empty without the directory.
+    asserts.equals(env, 2, build_file.count("allow_empty = True"))
     for excluded in ['"bin/**"', '"klib/cache/**"', "macos_arm64"]:
         asserts.false(env, excluded in build_file, excluded)
 
@@ -923,6 +947,7 @@ def _deps_build_file_declares_a_view_per_target_test(ctx):
 
 exec_hosts_build_known_targets_test = unittest.make(_exec_hosts_build_known_targets_test)
 every_target_has_an_exec_host_test = unittest.make(_every_target_has_an_exec_host_test)
+cache_host_does_not_depend_on_the_exec_host_test = unittest.make(_cache_host_does_not_depend_on_the_exec_host_test)
 apple_targets_only_on_macos_test = unittest.make(_apple_targets_only_on_macos_test)
 only_apple_platforms_carry_the_apple_vendor_test = unittest.make(_only_apple_platforms_carry_the_apple_vendor_test)
 ios_platforms_match_apple_support_test = unittest.make(_ios_platforms_match_apple_support_test)
@@ -964,6 +989,7 @@ def native_repositories_test_suite(name):
         name,
         exec_hosts_build_known_targets_test,
         every_target_has_an_exec_host_test,
+        cache_host_does_not_depend_on_the_exec_host_test,
         apple_targets_only_on_macos_test,
         only_apple_platforms_carry_the_apple_vendor_test,
         ios_platforms_match_apple_support_test,

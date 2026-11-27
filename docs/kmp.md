@@ -428,6 +428,47 @@ the simulator of the installed Xcode, set `runner =
 Devices need signing and are not supported, and neither is the test bundle of another Apple
 platform.
 
+### Static caches
+
+A Kotlin/Native link compiles the code of every klib it links, each time it runs. With the build
+setting `experimental_native_static_caches`, each library compiles into a static cache once, and
+the links read the caches. It is off by default, and is set on the command line or in `.bazelrc`:
+
+```
+build --@rules_kotlin//kotlin/settings:experimental_native_static_caches=true
+```
+
+With it on, every `kt_native_library` and `kt_klib_import` below a `kt_native_binary`, a
+`kt_native_test`, a `kt_native_framework` or a `kt_native_xctest_library` gets an action of its own
+(`KotlinNativeStaticCache`), which compiles its klib into `<name>.kncache`: its native code. The
+link takes the code of those libraries from their caches, and that of the standard library and the
+platform libraries from the caches of the Kotlin/Native distribution. It still compiles the sources
+of the linking rule itself.
+
+- **Konan targets.** A konan target has static caches when the distribution of the exec host has
+  the caches of its libraries (`klib/cache/<target>-gSTATIC-system`). The distribution of a macOS
+  arm64 host has them for `macos_arm64`, `ios_arm64` and `ios_simulator_arm64`, and not for the
+  Linux targets; that of a Linux host was not tried. For a target without them the setting changes
+  nothing: the link compiles every klib.
+- **Optimized links.** The caches are debug code, like those of the distribution. A link with
+  `-opt` in its `link_opts` reads no cache and compiles every klib.
+- **Options.** A cache is compiled with the options of the rules alone. An option in the
+  `link_opts` of a binary, a test or a framework that changes the code konanc generates applies to
+  the code the link compiles, not to the code of the caches.
+- **Opting out.** The tag `kt_native_static_cache_incompatible` turns the cache off for one
+  library. konanc builds the cache of a library on the caches of the libraries it depends on, so
+  the libraries that depend on a tagged one have no cache either: the link compiles them, and
+  reads the caches of the libraries below.
+- **Size.** The outputs grow. In `examples/native` on a macOS arm64 host, `hello.kexe` grows from
+  0.7 MB to 1.4 MB, the executable of a test from 2.0 MB to 2.9 MB, and the static library of the
+  framework `GreeterKit` from 1.0 MB to 22.9 MB.
+- **Time.** In the same example, in one run of each, the links of `hello`, `greeter_test` and
+  `GreeterKit` took 8, 14 and 9 seconds without caches and about 3 seconds each with them, after
+  3 seconds for the cache of `greeter`.
+- **What compiles again.** The cache of a library compiles again after every edit to it, and the
+  caches of its dependents when what they are built from changes: see
+  [What stays cached](../CompileAvoidance.md#what-stays-cached) in the compilation avoidance docs.
+
 ## `kt_multiplatform_library`
 
 `@rules_kotlin//kotlin:kmp.bzl` has the multiplatform rules:
@@ -1360,6 +1401,7 @@ in `.bazelrc` as `--@rules_kotlin//kotlin/settings:<name>=<value>`:
 |---------------------------------------|---------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `experimental_native_build_tools_api` | `true`  | klib compilations run through the Kotlin Build Tools API; `false` runs the konanc command line. See [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api).                                           |
 | `experimental_native_header_klibs`    | `false` | Each `kt_native_library` also writes a header klib, which the compilations of its dependents read instead of its klib. See [Kotlin/Native](../CompileAvoidance.md#kotlinnative) in the compilation avoidance docs.   |
+| `experimental_native_static_caches`   | `false` | The libraries below a Kotlin/Native link compile into static caches, which the link reads instead of compiling their klibs again. See [Static caches](#static-caches).                                               |
 | `kotlin_platform_type`                | `jvm`   | Not for the command line: the Kotlin/Native rules set it to `native` for themselves and their deps, and aliases select on it. See [The Kotlin platform type](kmp_dependencies.md#the-kotlin-platform-type).           |
 
 `@rules_kotlin//kotlin/settings:android` is no build setting but a condition for a `select()`: it
@@ -1367,7 +1409,9 @@ matches the JVM and Android rules on an Android platform and below an Android lo
 [The declared targets](#the-declared-targets).
 
 The tag `kt_native_header_klib_incompatible` on a `kt_native_library` turns the header klib off for
-that library: its dependents compile against its klib.
+that library: its dependents compile against its klib. The tag `kt_native_static_cache_incompatible`
+on a `kt_native_library` or a `kt_klib_import` turns the static cache off for that library and for
+the libraries that depend on it: see [Static caches](#static-caches).
 
 ## Limitations
 
@@ -1435,8 +1479,10 @@ that library: its dependents compile against its klib.
   libraries emit ABI jars when the Kotlin toolchain sets `experimental_use_abi_jars = True`. On
   Kotlin/Native, libraries write header klibs with the build setting
   `experimental_native_header_klibs`, and a Kotlin/Native link still reruns after every edit to a
-  klib it links. See [Kotlin Multiplatform](../CompileAvoidance.md#kotlin-multiplatform) in the
-  compilation avoidance docs.
+  klib it links; with `experimental_native_static_caches` it then reads the
+  [static caches](#static-caches) of the libraries, where the konan target has them. See
+  [Kotlin Multiplatform](../CompileAvoidance.md#kotlin-multiplatform) in the compilation avoidance
+  docs.
 
 ## Examples
 
