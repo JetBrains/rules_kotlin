@@ -1,6 +1,6 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `51844834` (2026-11-27). It covers 40 commits, from `09145518` to `51844834`, on top of upstream master `239007ef`
+Snapshot: `4a3a89e6` (2026-11-27). It covers 42 commits, from `09145518` to `4a3a89e6`, on top of upstream master `239007ef`
 ("Add Kover code coverage support (#1831)"). Together they touch 305 files: 254 added and 51 upstream files modified.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
@@ -219,6 +219,28 @@ upgrade script.
       `ios = dict(shard_count = ...)` still reaches `<name>_ios`.
     - Documents `env`, `env_inherit`, `shard_count` and `--test_filter` (including why a `<class>#<method>` filter fails
       `<name>_ios` on a `test_suite`) in `test.bzl`, `kotlin/internal/native/test.bzl`, `docs/kmp.md` and `docs/kotlin.md`.
+41. `c19dc221` Record single-platform fragment elision, test env, shards and --test_filter in the branch map
+    - This map up to `51844834`, covering `6ea72ff0`, `b9da1fb9`, `72720477`, `5271895a`, `11d884cb` and `51844834`.
+42. `4a3a89e6` Take opts and resources per group, platform and alias in kt_multiplatform_library and kt_multiplatform_test
+    - Revises `5c535ad3`, `262e0f73` and `a926cb0e`, and the example fixtures of `b9da1fb9`. Both macros take `opts` and
+      `resources`, and `opts_<qualifier>` / `resources_<qualifier>` for a group, a platform or an alias; a platform
+      receives the lists of the qualifiers covering it, from `common` down.
+    - `declaration.bzl`: `QUALIFIED_ATTRS` and `TEST_QUALIFIED_ATTRS` gain `opts` and `resources`. `_STRING_ATTRS`
+      (`opts`): strings, neither normalized nor checked for repeats, and `platform_list` removes none. `_ATTR_NODES`
+      (`resources` for `jvm` and `android`): a list of a qualifier that covers neither fails, before the check of a
+      group without listed platforms; the message of a test names `data` of `native` and `resources` of `ios`.
+      `_DERIVED_ATTRS` rejects `kmp_fragments` and `kmp_opts` by hand, as a keyword and in a dict.
+    - `kmp_opts`, a string list on `kt_jvm_library`, `kt_android_library`, `kt_jvm_test` and `kt_android_local_test`
+      (`attrs.test_kmp_attrs`, renamed from `test_kmp_fragments_attr`): `compile.bzl` passes it under
+      `--kotlin_passthrough_flags`, after the options of the toolchain or of `kotlinc_opts` and before the fragment
+      flags, and fails analysis for an entry that starts with `--`.
+    - `multiplatform.bzl` and `test.bzl` fold the lists per platform (`_JVM_LISTS`, `_NATIVE_LISTS`): `kmp_opts` and
+      `resources` on the JVM and Android targets, `opts` on the native ones, `<name>_ios_lib` of a test included, whose
+      shared attributes of `native` are `link_opts` and `module_name` alone. `android_resources_error` fails the
+      library macro for resources of an Android library that compiles no source.
+    - `examples/kmp` opts in to an `ERROR`-level `@RequiresOptIn` annotation through `opts` and has one `resources`
+      list in `//tests:shared_test`; `examples/kmp_app` passes `resources_jvm`. It is the third step of porting Kotlin
+      Toolchain features.
 
 ## Current public surface
 
@@ -235,14 +257,17 @@ upgrade script.
 - `kt_multiplatform_library` declares `<name>` (an alias), and `<name>_jvm`, `<name>_android` and `<name>_native` (each
   when `platforms` lists the platform). It also declares the private `<name>_fragment_<f>`, `<name>_srcs` and
   `<name>.fragments`. Its `aliases` name sets of listed platforms outside the hierarchy, which take `srcs`, `deps`,
-  `exports` and `plugins` like a group. A library or a test of a single platform whose sources are all in one list
+  `exports`, `plugins`, `opts` and `resources` like a group. The `opts` are compiler options, folded as written, for
+  kotlinc and konanc; the `resources` are those of `<name>_jvm` and `<name>_android`, and an error for a qualifier that
+  covers neither. A library or a test of a single platform whose sources are all in one list
   declares no `<name>_fragment_<f>` and compiles them as the platform's `srcs` without `kmp_fragments` (allowing
   `.srcjar` sources, kapt and `kt_ksp_plugin` on the JVM and Android; `expect`/`actual` need sources in a second list or
   a second platform).
 - `kt_multiplatform_test` takes the `library` and declares `<name>` (a `test_suite`), and `<name>_jvm`, `<name>_android` and
   `<name>_native` (each when its own `platforms` lists the platform), whose `associates` are `<library>_jvm`,
   `<library>_android` and `<library>_native`. It also declares the private `<name>_fragment_<f>` and `<name>.fragments`.
-  It takes `srcs`, `deps` and `plugins` per qualifier, and no `exports`. Its JVM and Android tests run
+  It takes `srcs`, `deps`, `plugins`, `opts` and `resources` per qualifier, and no `exports`; the files of its native
+  test are `data` in `native`, and those of its iOS test `resources` in `ios`. Its JVM and Android tests run
   `//src/main/kotlin:kmp_test_suite` unless they name a `test_class`. `<name>_native` is for the konan targets other
   than those of iOS. For the iOS targets it declares `<name>_ios_lib` (a `kt_native_xctest_library`) and `<name>_ios`,
   the test of `ios_test_rule` (rules_apple's `ios_unit_test`, which the caller loads) with the attributes of `ios`:
@@ -252,6 +277,8 @@ upgrade script.
   whereas `<name>_ios` filters XCTest methods (`KotlinNativeTests_<package>_<name>_ios_lib/testKotlin`).
 - `kmp_fragments`: an attribute that the macros set, of `kt_jvm_library`, `kt_android_library` and `kt_native_library`, and
   of `kt_jvm_test`, `kt_android_local_test`, `kt_native_test` and `kt_native_xctest_library`.
+- `kmp_opts`: an attribute that the macros set from `opts`, of `kt_jvm_library`, `kt_android_library`, `kt_jvm_test` and
+  `kt_android_local_test`: kotlinc options after those of the toolchain or of `kotlinc_opts`, none starting with `--`.
 - Platforms: `//kotlin/native/platforms:<konan target>`, plus the config_settings `is_<t>`, `native` and `native_<t>`.
 - `//kotlin/settings:android`: the config_setting of an Android variant, on an Android platform or below an Android
   local test on the host.
@@ -292,12 +319,13 @@ upgrade script.
 Keep every hunk in these files traceable to one of these reasons. `scope.sh files` lists the commits of each file.
 
 - **JVM and Android rules**: `kotlin/internal/jvm/`
-  - `attrs.bzl`: `kmp_fragments` of the libraries, and `test_kmp_fragments_attr`, that of the two test rules.
-  - `compile.bzl`: fragment flags through `--kotlin_passthrough_flags`, and srcjar/kapt/KSP rejected with fragments. The
+  - `attrs.bzl`: `kmp_fragments` and `kmp_opts` of the libraries, and `test_kmp_attrs`, those of the two test rules.
+  - `compile.bzl`: `kmp_opts` and then the fragment flags through `--kotlin_passthrough_flags`, a `kmp_opts` entry that
+    starts with `--` rejected, and srcjar/kapt/KSP rejected with fragments. The
     leaf of a `kt_android_library` or a `kt_android_local_test` is `android`. No `instrumented_files_info` of its own
     for a `kt_android_local_test` (`e616b3ba`).
   - `kt_jvm_library.bzl`: a library of fragments only still makes a jar.
-  - `kt_jvm_test.bzl`, `kt_android_local_test.bzl`: `kmp_fragments`, one line each.
+  - `kt_jvm_test.bzl`, `kt_android_local_test.bzl`: `kmp_fragments` and `kmp_opts` (`test_kmp_attrs`), one line each.
   - `kt_android_local_test_impl.bzl`: `_process_stub` returns `testing.TestEnvironment` with `_expand_env` and
     `env_inherit` (`5271895a`).
   - `kt_android_library_impl.bzl`: fragments and the coverage fix.
@@ -369,6 +397,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 - Linking `kt_native_test` with konanc's default entry point alone (which writes no `TEST_SHARD_STATUS_FILE` and ignores
   `TESTBRIDGE_TEST_ONLY`), and forwarding a top-level `shard_count` of `kt_multiplatform_test` to `<name>_ios`
   (`11d884cb`, `51844834`).
+- `opts` and `resources` in the `jvm`, `android` and `native` dicts of `kt_multiplatform_library` and
+  `kt_multiplatform_test`, and a `select()` on `is_<konan target>` for the options of one konan target. Pass `opts`,
+  `resources` and their `_<qualifier>` lists instead (`4a3a89e6`).
 
 ## Decisions kept on purpose (212eac0a and earlier)
 
@@ -413,6 +444,17 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `kt_multiplatform_test` omits a top-level `shard_count` on `<name>_ios` rather than failing the macro, while
     `ios = dict(shard_count = ...)` still reaches `<name>_ios`, and documents rather than rewrites `--test_filter` on a
     `test_suite` with `<name>_ios`.
+- Options and resources per qualifier (`4a3a89e6`):
+  - The JVM and Android options are `kmp_opts`, not `kotlinc_opts`: that attribute is the label of a typed
+    `kt_kotlinc_options` that replaces the options of the toolchain. `kmp_opts` is next to `kmp_fragments`, not in the
+    attributes common to runnable rules.
+  - Options are folded as written: no normalization, no error for a repeated option and no de-duplication, since a
+    flag and its value may be two options and a more specific option has to come last.
+  - Resources reach the JVM and Android targets only, and a list of a qualifier that covers neither is an error rather
+    than dropped. The lists are concatenated: one `resource_strip_prefix` per library or test, in its dict.
+  - Resources of an Android library without sources are an error of the macro, not a change of the upstream
+    `kt_android_library`, which builds a jar for sources or fragments only.
+  - `ios = dict(resources = ...)` and `native = dict(data = ...)` of a test stay attributes of their rules.
 - KMP example tests (`b9da1fb9`):
   - Local unit test scenarios split across `examples/kmp` (fragments, KSP, `kotlinx-coroutines-test`, Robolectric via
     `@robolectric` and `rules_android_maven` jars) and `examples/kmp_app` (Gradle layout and `.xctest` simulator
@@ -452,9 +494,19 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     rules have no cinterop. kotlinconf-app was the evidence; it still has its wrapper until it moves to `499989e0`.
   - A coverage build in the gcov format fails to link a test bundle with an `objc_library`, unless the library disables
     `gcc_coverage_map_format` or the build sets `--experimental_use_llvm_covmap` (`docs/kmp.md`).
-- Left for later steps of the Kotlin Toolchain port (`.junie/plans/kotlin-toolchain-features-porting.md`): `opts` and
-  `resources` per qualifier, dropping a fragment that only one other refines (for two or more platforms; `72720477`
-  handles a single platform with one source list), `.java` in a fragment of the JVM and Android, and deps per fragment.
+- Left for later steps of the Kotlin Toolchain port (`.junie/plans/kotlin-toolchain-features-porting.md`): dropping a
+  fragment that only one other refines (for two or more platforms; `72720477` handles a single platform with one source
+  list), `.java` in a fragment of the JVM and Android, and deps per fragment.
+- Options and resources per qualifier (`4a3a89e6`):
+  - Typed `kt_kotlinc_options` are not merged along the hierarchy, and scalar settings such as `module_name` are not
+    inherited. No `resource_strip_prefix` per qualifier.
+  - No resources for Kotlin/Native: none as `data` of a native test, none for `kt_native_library` or
+    `kt_native_framework`.
+  - An option is not checked against the compiler that gets it: `-Xjvm-default` in `opts` reaches konanc.
+  - The macro failing for Android resources without sources has a unit test of `android_resources_error` only, as it
+    fails while the package loads.
+  - It ran on a macOS arm64 host with Bazel 9.3.2 and, through `//examples:kmp` and `//examples:kmp_app`, Bazel 8; not
+    on Linux, Windows or Bazel 7.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
