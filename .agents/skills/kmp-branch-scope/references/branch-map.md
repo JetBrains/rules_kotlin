@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `4a3a89e6` (2026-11-27). It covers 42 commits, from `09145518` to `4a3a89e6`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 305 files: 254 added and 51 upstream files modified.
+Snapshot: `73246a89` (2026-11-27). It covers 44 commits, from `09145518` to `73246a89`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 311 files: 260 added and 51 upstream files modified.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -241,6 +241,32 @@ upgrade script.
     - `examples/kmp` opts in to an `ERROR`-level `@RequiresOptIn` annotation through `opts` and has one `resources`
       list in `//tests:shared_test`; `examples/kmp_app` passes `resources_jvm`. It is the third step of porting Kotlin
       Toolchain features.
+43. `773efe01` Record opts and resources per qualifier of the multiplatform macros in the branch map
+    - This map up to `4a3a89e6`, covering `c19dc221` and `4a3a89e6`.
+44. `73246a89` Compile Kotlin/Native libraries into static caches that the links read, behind experimental_native_static_caches
+    - Builds on `6c3ed718` (the cache action of a dependent reads compile klibs) and extends the modes test of
+      `074283b0`. `//kotlin/settings:experimental_native_static_caches` (off): each `kt_native_library` and
+      `kt_klib_import` below a linking rule compiles its klib into `<name>.kncache` (`KotlinNativeStaticCache`), and the
+      links of `kt_native_binary`, `kt_native_test`, `kt_native_framework` and `kt_native_xctest_library` read the
+      caches, with the system cache of the distribution.
+    - `native_compiler.bzl`: `system_cache_<target>`, a filegroup over `klib/cache/<target>-gSTATIC-system` with
+      `allow_empty`, outside `:home`. `toolchains.bzl`: the `system_cache` attribute and `static_caches`
+      (`struct(dir, files)`, or `None` with the setting off, without files or with unstaged link dependencies).
+      `targets.bzl`: `konan_system_cache` and `konan_cache_host`.
+    - `cache.bzl`: `kt_native_cache_aspect` along `deps` and `exports`, with the toolchain optional, and
+      `collect_caches`. `KtNativeCacheInfo` (`cached`, `caches`, `abi_caches`) in `providers.bzl`. The aspect is on
+      `deps` of `LINK_ATTRS`, `exports` of the framework and `associates` of the test and the XCTest library. A library
+      has a cache only if its deps and exports all have one; the tag `kt_native_static_cache_incompatible` turns it off.
+    - `klib.bzl`: `kt_native_cache` (`-produce static_cache`, `-g`, `-Xadd-cache`, `-Xcache-directory` of the output,
+      the system cache and the ABI trees of the deps, `-l` of their compile klibs, and
+      `-Xpartial-linkage-loglevel=error` for a `kt_native_library` only), and `caches` of `kt_native_link`.
+      `link_native` passes none with `-opt` in `link_opts`.
+    - `KonanLauncher` takes `--cache-output`, `--cache-abi-output` and `--cache-host`; `StaticCache.kt` gives the
+      archive members the mode 644, rewrites `host=` of `metadata.properties` and writes the ABI tree
+      (`<name>.kncache_abi`: `ir/`, `bin/bitcode_deps`, and empty files for the rest of `bin/`).
+    - `cache_test.bzl`, `StaticCacheTest.kt`, two modes more in `NativeCompilationModesTest.kt` (the arguments of the
+      cache actions through `aquery --include_aspects`) and a Kotlin/Native binary in `CompileAvoidanceTest.kt`.
+      `examples/native/repro_check.sh` builds a second time with the setting on. "Static caches" in `docs/kmp.md`.
 
 ## Current public surface
 
@@ -286,7 +312,10 @@ upgrade script.
   - `kotlin_platform_type` (`jvm`|`native`, scope `target`)
   - `experimental_native_header_klibs` (off)
   - `experimental_native_build_tools_api` (on)
-- Tags: `kt_native_header_klib_incompatible`, and the existing `kt_abi_plugin_incompatible`.
+  - `experimental_native_static_caches` (off): the libraries below a Kotlin/Native link compile into static caches,
+    which the link reads, for a konan target whose distribution has a system cache and a link without `-opt`.
+- Tags: `kt_native_header_klib_incompatible`, `kt_native_static_cache_incompatible`, and the existing
+  `kt_abi_plugin_incompatible`.
 - Exec hosts are `linux-x86_64` and `macos-aarch64`. Konan targets: `linux_x64` and `linux_arm64` on both hosts;
   `macos_arm64`, `ios_arm64` and `ios_simulator_arm64` on macOS only. `ios_x64` is in the hierarchy but rejected in `platforms`.
 - Versions:
@@ -303,11 +332,11 @@ upgrade script.
 
 | Area | Files |
 |---|---|
-| Native rules | `kotlin/internal/native/`: `library.bzl`, `binary.bzl`, `test.bzl` (with `TestLauncher.kt`), `xctest.bzl` (with `XCTestLauncher.kt` and `XCTestShim.m`), `framework.bzl`, `import.bzl`, `link.bzl`, `klib.bzl` (compile and link actions), `providers.bzl`, `toolchains.bzl`, `targets.bzl`, `transition.bzl` |
+| Native rules | `kotlin/internal/native/`: `library.bzl`, `binary.bzl`, `test.bzl` (with `TestLauncher.kt`), `xctest.bzl` (with `XCTestLauncher.kt` and `XCTestShim.m`), `framework.bzl`, `import.bzl`, `link.bzl`, `klib.bzl` (compile, cache and link actions), `cache.bzl` (the aspect of the static caches), `providers.bzl`, `toolchains.bzl`, `targets.bzl`, `transition.bzl` |
 | KMP | `kotlin/internal/kmp/`: `multiplatform.bzl` (library macro), `test.bzl` (test macro), `declaration.bzl`, `hierarchy.bzl`, `qualifiers.bzl`, `derive.bzl`, `fragment.bzl`, `fragments.bzl`, `ksp.bzl`, `ksp_run.sh` |
 | Public entry points | `kotlin/native.bzl`, `kotlin/kmp.bzl`, `kotlin/native/platforms/` |
 | Repositories | `src/main/starlark/core/repositories/`: `native.bzl` (extension), `native_compiler.bzl` (pins, bundle, cross-check), `kmp_maven.bzl`, `kmp_maven_impl.bzl`, `language_level.bzl` |
-| Launcher | `src/main/kotlin/io/bazel/kotlin/native/`: `KonanLauncher.kt`, `BtapiKlibCompiler.kt` |
+| Launcher | `src/main/kotlin/io/bazel/kotlin/native/`: `KonanLauncher.kt`, `BtapiKlibCompiler.kt`, `StaticCache.kt` |
 | Test suite | `src/main/kotlin/io/bazel/kotlin/kmp/`: `MultiplatformTestSuite.kt` |
 | Upgrade tool | `src/main/kotlin/io/bazel/kotlin/upgrade/`, `scripts/upgrade_kotlin.sh` |
 | Tests | `src/test/starlark/internal/{native,kmp}/`, `src/test/starlark/internal/jvm/{kmp_fragments_test,toolchain_language_level_test}.bzl`, `src/test/starlark/{native_repositories_test,native_konan_properties,kmp_maven_test,kmp_maven_manifest}.bzl`, `src/test/starlark/rules/import_exports_tests.bzl`, `src/test/kotlin/io/bazel/kotlin/{native,upgrade,kmp}/`, `src/test/kotlin/io/bazel/kotlin/builder/tasks/AbsoluteFragmentSourcesTest.kt`, `src/test/integration/{CompileAvoidanceTest,NativeCompilationModesTest,NativeXctestTest,AndroidLocalTestCoverageTest}.kt` |
@@ -343,7 +372,7 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `KotlinAbstractTestBuilder.java`, `KotlinJvmTestBuilder.java`: 2.0 becomes 2.2.
   - Root `BUILD`: the ktlint fix target of the upgrade tool.
   - `examples/{android/bzl,dagger,deps/bzl}`: language level 2.3.
-- **Settings**: `kotlin/settings/BUILD.bazel` and `BUILD.release.bazel` declare the three settings and `:android`.
+- **Settings**: `kotlin/settings/BUILD.bazel` and `BUILD.release.bazel` declare the four settings and `:android`.
 - **Packaging**:
   - `kotlin/BUILD`, `kotlin/BUILD.release.bazel` (keeps `kmp.bzl` out of the release filegroup).
   - `kotlin/internal/BUILD` and `BUILD.release.bazel`.
@@ -455,6 +484,18 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - Resources of an Android library without sources are an error of the macro, not a change of the upstream
     `kt_android_library`, which builds a jar for sources or fragments only.
   - `ios = dict(resources = ...)` and `native = dict(data = ...)` of a test stay attributes of their rules.
+- Static caches (`73246a89`):
+  - An aspect registers the cache actions, not the library rules: a `kt_klib_import` has no toolchain, and the aspect
+    resolves the Kotlin/Native one as optional.
+  - A link passes one `-Xcache-directory` per cache tree, not `-Xcached-library=<klib>,<cache>`, which needs the
+    `unique_name` of the klib of a `kt_klib_import`.
+  - The cache action of a library reads its own full klib, the compile klibs of its deps and the ABI trees of their
+    caches, never the code of another cache. `KtKlibInfo` is as it was.
+  - Caches are debug code (`-g`), the flavour of the system cache, so a link with `-opt` reads none. A konan target
+    without a system cache, or without staged link dependencies, keeps its link without an error.
+  - `-Xpartial-linkage-loglevel=error` for the cache of a `kt_native_library`, and the default for a `kt_klib_import`.
+  - The private klib of a linking rule has no cache: the link compiles it.
+  - No patched compiler in rules_kotlin for the speed of cache actions.
 - KMP example tests (`b9da1fb9`):
   - Local unit test scenarios split across `examples/kmp` (fragments, KSP, `kotlinx-coroutines-test`, Robolectric via
     `@robolectric` and `rules_android_maven` jars) and `examples/kmp_app` (Gradle layout and `.xctest` simulator
@@ -507,6 +548,18 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     fails while the package loads.
   - It ran on a macOS arm64 host with Bazel 9.3.2 and, through `//examples:kmp` and `//examples:kmp_app`, Bazel 8; not
     on Linux, Windows or Bazel 7.
+- Static caches (`73246a89`):
+  - It ran on a macOS arm64 host only, whose distribution has a system cache for `macos_arm64`, `ios_arm64` and
+    `ios_simulator_arm64` and none for the Linux targets. Whether the distribution of a Linux host has one is not
+    known: the integration tests accept both. The setting was on with Bazel 9.3.2 only.
+  - No caches for `-opt` links (the distribution also has `<target>-optSTATIC-system`). An option in `link_opts` that
+    changes the code konanc generates does not reach the caches, and is not checked against them.
+  - The outputs grow (`docs/kmp.md` has the sizes of `examples/native`).
+  - With header klibs off, the caches above an edited library all compile again. With them on, they also do when the
+    ABI tree of its cache changes: a body that starts to use a declaration of another file of a dependency.
+  - The rewrite of the archive member modes has a unit test only: no executor showed another mode than 644.
+    `ZERO_AR_DATE` is not set for the cache actions, as `repro_check.sh` found no difference.
+  - `KonanLauncherTest.kt` has a ktlint finding on line 302 since `b5406adc`; no ktlint test covers the test sources.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
@@ -520,8 +573,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 - `bazel run //docs:write_docs` runs after any rule or attr doc change.
 - `bazel test //examples:native //examples:kmp //examples:kmp_app` runs the nested Bazel tests against the release archive.
   Inside an example, `bazel test //...` runs with the network off and path mapping on.
-- Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths) and
-  `examples/native/e2e_linux_docker.sh`.
+- Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths, by default and with
+  static caches on) and `examples/native/e2e_linux_docker.sh`.
 - buildifier `-mode=check -lint=warn` runs on the changed `.bzl`/`BUILD` files, and ktlint on the changed Kotlin.
 - The results go under `Evidence:` of the one commit that delivers the change (`delivery.md`); `scope.sh delivery` shows
   the parts of its message.
