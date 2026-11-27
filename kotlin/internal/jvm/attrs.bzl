@@ -241,6 +241,13 @@ these deps. This is not true for regular (non-exported) deps.""",
         default = [],
         providers = [KtFragmentInfo],
     ),
+    "kmp_opts": attr.string_list(
+        doc = """The compiler options of a `kt_multiplatform_library` for this platform: its `opts` and the `opts_<qualifier>`
+        of the groups, the platform and the aliases covering it, from `common` down. `kt_multiplatform_library` sets it; it
+        is not set by hand. They are passed to kotlinc as written, after the options of the toolchain or of `kotlinc_opts`.
+        An option cannot start with `--`.""",
+        default = [],
+    ),
     "neverlink": attr.bool(
         doc = """If true only use this library for compilation and not at runtime.""",
         default = False,
@@ -276,7 +283,7 @@ Subject to $(location) and "Make variable" substitution.""",
     ),
 })
 
-_test_kmp_fragments_attr = {
+_test_kmp_attrs = {
     "kmp_fragments": attr.label_list(
         doc = """The K2 fragments of a `kt_multiplatform_test` that the srcs refine: the test sources of the groups above
         the platform in its hierarchy, e.g. `common`, and those the platform shares with other groups or platforms.
@@ -289,10 +296,17 @@ _test_kmp_fragments_attr = {
         default = [],
         providers = [KtFragmentInfo],
     ),
+    "kmp_opts": attr.string_list(
+        doc = """The compiler options of a `kt_multiplatform_test` for this platform: its `opts` and the `opts_<qualifier>` of
+        the groups, the platform and the aliases covering it, from `common` down. `kt_multiplatform_test` sets it; it is not
+        set by hand. They are passed to kotlinc as written, after the options of the toolchain or of `kotlinc_opts`. An
+        option cannot start with `--`.""",
+        default = [],
+    ),
 }
 
 attrs = struct(
     lib_common_attr = _lib_common_attr,
     runnable_common_attr = _runnable_common_attr,
-    test_kmp_fragments_attr = _test_kmp_fragments_attr,
+    test_kmp_attrs = _test_kmp_attrs,
 )

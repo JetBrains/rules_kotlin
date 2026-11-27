@@ -38,7 +38,9 @@ ROBOLECTRIC_DEPS = [
 # the platformName() of shared/android, and Robolectric backs the Android framework calls of both
 # SharedDiTest (via `expect abstract class RobolectricTest`) and AndroidSharedTest.
 #
-# The env of shared_test is that of the test of each platform: SharedTest reads it.
+# The env of shared_test is that of the test of each platform: SharedTest reads it. Its resources
+# are on the classpath of the JVM and of the Android test; the native test, which has none, reads
+# the same file from its data.
 
 kt_multiplatform_test(
     name = "shared_test",
@@ -55,14 +57,10 @@ kt_multiplatform_test(
     android = dict(
         custom_package = "examples.kmp.tests",
         manifest = "android/AndroidManifest.xml",
-        resources = ["fixtures/greeting.txt"],
     ),
     deps_android = KOTLIN_TEST_JUNIT + ROBOLECTRIC_DEPS,
     deps_jvm = KOTLIN_TEST_JUNIT,
     env = {"KMP_TEST_GREETING": "Hello from env"},
-    jvm = dict(
-        resources = ["fixtures/greeting.txt"],
-    ),
     library = "//shared",
     native = dict(
         data = ["fixtures/greeting.txt"],
@@ -73,6 +71,7 @@ kt_multiplatform_test(
         "linux_x64",
         "macos_arm64",
     ],
+    resources = ["fixtures/greeting.txt"],
     srcs_android = [
         "android/AndroidSharedTest.kt",
         "android/PlatformOfTheTest.android.kt",

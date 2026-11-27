@@ -1,9 +1,9 @@
-"""Analysis tests for the kmp_fragments of kt_jvm_library and kt_jvm_test: the K2 fragments of the KotlinCompile action."""
+"""Analysis tests for the kmp_fragments and the kmp_opts of kt_jvm_library and kt_jvm_test: the K2 fragments and the options of the KotlinCompile action."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_java//java:defs.bzl", "java_library", "java_plugin")
-load("//kotlin:core.bzl", "define_kt_toolchain", "kt_ksp_plugin")
+load("//kotlin:core.bzl", "define_kt_toolchain", "kt_kotlinc_options", "kt_ksp_plugin")
 load("//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
 
 # buildifier: disable=bzl-visibility
@@ -87,6 +87,44 @@ def _no_fragments_test_impl(ctx):
 
     return analysistest.end(env)
 
+def _opts_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    # The options are one occurrence of --kotlin_passthrough_flags, as written. The same target
+    # without them has the other arguments, in their order: those of the toolchain or of
+    # kotlinc_opts come before the options, and the fragment flags after them.
+    argv = _kotlin_compile(env).argv
+    added = ["--kotlin_passthrough_flags"] + ctx.attr.opts
+    starts = [index for index in range(len(argv)) if argv[index:index + len(added)] == added]
+    asserts.equals(env, 1, len(starts), "occurrences of %s" % added)
+    start = starts[0] if starts else 0
+
+    twin = ctx.attr.twin
+    twin_actions = [action for action in twin[_ActionsInfo].actions if action.mnemonic == "KotlinCompile"]
+    asserts.equals(env, 1, len(twin_actions), "KotlinCompile actions of %s" % twin.label)
+    name = analysistest.target_under_test(env).label.name
+    asserts.equals(
+        env,
+        [arg.replace(twin.label.name, "<name>") for arg in twin_actions[0].argv],
+        [arg.replace(name, "<name>") for arg in argv[:start] + argv[start + len(added):]],
+    )
+
+    before = _values(argv[:start], "--kotlin_passthrough_flags")
+    after = _values(argv[start + len(added):], "--kotlin_passthrough_flags")
+    asserts.true(env, before, "the options of the toolchain should come first")
+    asserts.equals(env, [], [value for value in before if _is_fragment_flag(value)])
+    asserts.equals(env, ctx.attr.fragments, bool(after))
+    asserts.equals(env, after, [value for value in after if _is_fragment_flag(value)])
+
+    return analysistest.end(env)
+
+_ActionsInfo = provider("The actions of a target.", fields = ["actions"])
+
+def _actions_aspect_impl(target, _ctx):
+    return [_ActionsInfo(actions = target.actions)]
+
+_actions_aspect = aspect(_actions_aspect_impl)
+
 def _expect_failure_test_impl(ctx):
     env = analysistest.begin(ctx)
 
@@ -140,6 +178,18 @@ _fragments_test = analysistest.make(
     },
 )
 _no_fragments_test = analysistest.make(_no_fragments_test_impl)
+_opts_test = analysistest.make(
+    _opts_test_impl,
+    attrs = {
+        # Whether the action has fragment flags.
+        "fragments": attr.bool(),
+        # The kmp_opts of the target.
+        "opts": attr.string_list(),
+        # The target of the same attributes without kmp_opts, whose name is no part of that of
+        # the target under test.
+        "twin": attr.label(aspects = [_actions_aspect]),
+    },
+)
 _expect_failure_test = analysistest.make(
     _expect_failure_test_impl,
     attrs = {"message": attr.string()},
@@ -178,6 +228,14 @@ _class_jar_of_associate_test = analysistest.make(
         "//command_line_option:extra_toolchains": [_PUBLIC_ONLY_ABI_TOOLCHAIN],
     },
 )
+
+_OPTS = [
+    "-opt-in=kf.Experimental",
+    "-opt-in",
+    "kf.Internal",
+    "-opt-in",
+    "kf.Delicate",
+]
 
 def _kmp_fragments_contents():
     for name, out, content in [
@@ -337,6 +395,54 @@ def _kmp_fragments_contents():
         test_class = "kf.GreetingTest",
     )
 
+    # The options of a multiplatform library or test for the platform: with fragments, after the
+    # options of kotlinc_opts, and in a test. A flag and its value are two options, so a list
+    # repeats a token.
+    kt_jvm_library(
+        name = "kf_opts_library",
+        srcs = [":kf_jvm_platform_kt"],
+        kmp_fragments = [":kf_jvm_native"],
+        kmp_opts = _OPTS,
+        tags = ["manual"],
+    )
+    kt_kotlinc_options(
+        name = "kf_kotlinc_options",
+        warn = "off",
+    )
+    kt_jvm_library(
+        name = "kf_kotlinc_free_library",
+        srcs = [":kf_jvm_platform_kt"],
+        kotlinc_opts = ":kf_kotlinc_options",
+        tags = ["manual"],
+    )
+    kt_jvm_library(
+        name = "kf_opts_free_library",
+        srcs = [":kf_jvm_platform_kt"],
+        kmp_opts = _OPTS,
+        kotlinc_opts = ":kf_kotlinc_options",
+        tags = ["manual"],
+    )
+    kt_jvm_test(
+        name = "kf_opts_test",
+        srcs = [":kf_jvm_greeting_test_kt"],
+        associates = [":kf_library"],
+        kmp_fragments = [":kf_test_common"],
+        kmp_opts = _OPTS,
+        tags = ["manual"],
+        test_class = "kf.GreetingTest",
+    )
+
+    # An option that the worker would read as its own flag.
+    kt_jvm_library(
+        name = "kf_worker_flag_library",
+        srcs = [":kf_jvm_platform_kt"],
+        kmp_opts = [
+            "-opt-in=kf.Experimental",
+            "--module_name",
+        ],
+        tags = ["manual"],
+    )
+
     # What a compilation with kmp_fragments rejects.
     kt_jvm_library(
         name = "kf_srcjar_library",
@@ -483,6 +589,31 @@ def _kmp_fragments_contents():
         name = "kmp_fragments_none_jvm_test_test",
         target_under_test = ":kf_free_test",
     )
+    _opts_test(
+        name = "kmp_opts_library_test",
+        target_under_test = ":kf_opts_library",
+        fragments = True,
+        opts = _OPTS,
+        twin = ":kf_library",
+    )
+    _opts_test(
+        name = "kmp_opts_after_kotlinc_opts_test",
+        target_under_test = ":kf_opts_free_library",
+        opts = _OPTS,
+        twin = ":kf_kotlinc_free_library",
+    )
+    _opts_test(
+        name = "kmp_opts_jvm_test_test",
+        target_under_test = ":kf_opts_test",
+        fragments = True,
+        opts = _OPTS,
+        twin = ":kf_test",
+    )
+    _expect_failure_test(
+        name = "kmp_opts_worker_flag_fails_test",
+        target_under_test = ":kf_worker_flag_library",
+        message = "kmp_opts has the option '--module_name', which the Kotlin compiler worker would read as a flag of its own",
+    )
     _abi_jar_test(
         name = "kmp_fragments_default_no_abi_jar_test",
         target_under_test = ":kf_library",
@@ -568,5 +699,9 @@ def kmp_fragments_test_suite(name):
             ":kmp_fragments_sourceless_jvm_test_test",
             ":kmp_fragments_sourceless_library_test",
             ":kmp_fragments_srcjar_fails_test",
+            ":kmp_opts_after_kotlinc_opts_test",
+            ":kmp_opts_jvm_test_test",
+            ":kmp_opts_library_test",
+            ":kmp_opts_worker_flag_fails_test",
         ],
     )

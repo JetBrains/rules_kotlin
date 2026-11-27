@@ -142,7 +142,7 @@ kt_jvm_import(
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 
 kt_jvm_library(<a href="#kt_jvm_library-name">name</a>, <a href="#kt_jvm_library-deps">deps</a>, <a href="#kt_jvm_library-srcs">srcs</a>, <a href="#kt_jvm_library-data">data</a>, <a href="#kt_jvm_library-resources">resources</a>, <a href="#kt_jvm_library-associates">associates</a>, <a href="#kt_jvm_library-exported_compiler_plugins">exported_compiler_plugins</a>, <a href="#kt_jvm_library-exports">exports</a>,
-               <a href="#kt_jvm_library-java_stub_template">java_stub_template</a>, <a href="#kt_jvm_library-javac_opts">javac_opts</a>, <a href="#kt_jvm_library-kmp_fragments">kmp_fragments</a>, <a href="#kt_jvm_library-kotlinc_opts">kotlinc_opts</a>, <a href="#kt_jvm_library-manifest_lines">manifest_lines</a>,
+               <a href="#kt_jvm_library-java_stub_template">java_stub_template</a>, <a href="#kt_jvm_library-javac_opts">javac_opts</a>, <a href="#kt_jvm_library-kmp_fragments">kmp_fragments</a>, <a href="#kt_jvm_library-kmp_opts">kmp_opts</a>, <a href="#kt_jvm_library-kotlinc_opts">kotlinc_opts</a>, <a href="#kt_jvm_library-manifest_lines">manifest_lines</a>,
                <a href="#kt_jvm_library-module_name">module_name</a>, <a href="#kt_jvm_library-neverlink">neverlink</a>, <a href="#kt_jvm_library-plugins">plugins</a>, <a href="#kt_jvm_library-resource_jars">resource_jars</a>, <a href="#kt_jvm_library-resource_strip_prefix">resource_strip_prefix</a>, <a href="#kt_jvm_library-runtime_deps">runtime_deps</a>)
 </pre>
 
@@ -164,6 +164,7 @@ This rule compiles and links Kotlin and Java sources into a .jar file.
 | <a id="kt_jvm_library-java_stub_template"></a>java_stub_template |  -   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `"@rules_kotlin//third_party:java_stub_template.txt"`  |
 | <a id="kt_jvm_library-javac_opts"></a>javac_opts |  Javac options to be used when compiling this target. These opts if provided will be used instead of the ones provided to the toolchain.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
 | <a id="kt_jvm_library-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_library` that the srcs refine: the sources of the groups above the platform in its hierarchy, e.g. `common`, and those the platform shares with other groups or platforms. `kt_multiplatform_library` sets it from the sources of each group and platform; it is not set by hand. The Kotlin sources of the fragments, and of the fragments they refine, compile with the srcs in one compilation (`-Xmulti-platform`), against the deps of the target, so the `actual` declarations of the srcs implement the `expect` ones of the fragments; the srcs are the leaf fragment, `jvm` or `android`. A target with fragments cannot have .srcjar sources, kapt or KSP, whose sources would belong to no fragment. Expect/actual classes are Beta in Kotlin: the rule passes `-Xexpect-actual-classes`, which acknowledges it.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="kt_jvm_library-kmp_opts"></a>kmp_opts |  The compiler options of a `kt_multiplatform_library` for this platform: its `opts` and the `opts_<qualifier>` of the groups, the platform and the aliases covering it, from `common` down. `kt_multiplatform_library` sets it; it is not set by hand. They are passed to kotlinc as written, after the options of the toolchain or of `kotlinc_opts`. An option cannot start with `--`.   | List of strings | optional |  `[]`  |
 | <a id="kt_jvm_library-kotlinc_opts"></a>kotlinc_opts |  Kotlinc options to be used when compiling this target. These opts if provided will be used instead of the ones provided to the toolchain.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
 | <a id="kt_jvm_library-manifest_lines"></a>manifest_lines |  Lines to add to the main section of the manifest of the output jar, each in the form `Name: value`. They follow the `Target-Label` and `Injecting-Rule-Kind` attributes the rules write. A line that repeats them, `Manifest-Version` or `Created-By` is rejected. As in the `deploy_manifest_lines` attribute of `java_binary`, `Multi-Release`, `Add-Exports` and `Add-Opens` lines are not copied as they are: singlejar merges them and writes them in its normalized form, and `Multi-Release` takes `true` or `false`. A target without `srcs` and `resources` (and, for a library, `kmp_fragments`) has no jar of its own and rejects the attribute.   | List of strings | optional |  `[]`  |
 | <a id="kt_jvm_library-module_name"></a>module_name |  The name of the module, if not provided the module name is derived from the label. --e.g., `//some/package/path:label_name` is translated to `some_package_path-label_name`.   | String | optional |  `""`  |
@@ -182,7 +183,7 @@ This rule compiles and links Kotlin and Java sources into a .jar file.
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_test")
 
 kt_jvm_test(<a href="#kt_jvm_test-name">name</a>, <a href="#kt_jvm_test-deps">deps</a>, <a href="#kt_jvm_test-srcs">srcs</a>, <a href="#kt_jvm_test-data">data</a>, <a href="#kt_jvm_test-resources">resources</a>, <a href="#kt_jvm_test-associates">associates</a>, <a href="#kt_jvm_test-env">env</a>, <a href="#kt_jvm_test-env_inherit">env_inherit</a>, <a href="#kt_jvm_test-java_stub_template">java_stub_template</a>,
-            <a href="#kt_jvm_test-javac_opts">javac_opts</a>, <a href="#kt_jvm_test-jvm_flags">jvm_flags</a>, <a href="#kt_jvm_test-kmp_fragments">kmp_fragments</a>, <a href="#kt_jvm_test-kotlinc_opts">kotlinc_opts</a>, <a href="#kt_jvm_test-main_class">main_class</a>, <a href="#kt_jvm_test-manifest_lines">manifest_lines</a>,
+            <a href="#kt_jvm_test-javac_opts">javac_opts</a>, <a href="#kt_jvm_test-jvm_flags">jvm_flags</a>, <a href="#kt_jvm_test-kmp_fragments">kmp_fragments</a>, <a href="#kt_jvm_test-kmp_opts">kmp_opts</a>, <a href="#kt_jvm_test-kotlinc_opts">kotlinc_opts</a>, <a href="#kt_jvm_test-main_class">main_class</a>, <a href="#kt_jvm_test-manifest_lines">manifest_lines</a>,
             <a href="#kt_jvm_test-module_name">module_name</a>, <a href="#kt_jvm_test-plugins">plugins</a>, <a href="#kt_jvm_test-resource_jars">resource_jars</a>, <a href="#kt_jvm_test-resource_strip_prefix">resource_strip_prefix</a>, <a href="#kt_jvm_test-runtime_deps">runtime_deps</a>, <a href="#kt_jvm_test-test_class">test_class</a>)
 </pre>
 
@@ -209,6 +210,7 @@ Setup a simple kotlin_test.
 | <a id="kt_jvm_test-javac_opts"></a>javac_opts |  Javac options to be used when compiling this target. These opts if provided will be used instead of the ones provided to the toolchain.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
 | <a id="kt_jvm_test-jvm_flags"></a>jvm_flags |  A list of flags to embed in the wrapper script generated for running this binary. Note: does not yet support make variable substitution.   | List of strings | optional |  `[]`  |
 | <a id="kt_jvm_test-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_test` that the srcs refine: the test sources of the groups above the platform in its hierarchy, e.g. `common`, and those the platform shares with other groups or platforms. `kt_multiplatform_test` sets it from the sources of each group and platform; it is not set by hand. The Kotlin sources of the fragments, and of the fragments they refine, compile with the srcs in one compilation (`-Xmulti-platform`), against the deps and the associates of the target, so the `actual` declarations of the srcs implement the `expect` ones of the fragments; the srcs are the leaf fragment, `jvm` or `android`. A target with fragments cannot have .srcjar sources, kapt or KSP, whose sources would belong to no fragment. Expect/actual classes are Beta in Kotlin: the rule passes `-Xexpect-actual-classes`, which acknowledges it.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="kt_jvm_test-kmp_opts"></a>kmp_opts |  The compiler options of a `kt_multiplatform_test` for this platform: its `opts` and the `opts_<qualifier>` of the groups, the platform and the aliases covering it, from `common` down. `kt_multiplatform_test` sets it; it is not set by hand. They are passed to kotlinc as written, after the options of the toolchain or of `kotlinc_opts`. An option cannot start with `--`.   | List of strings | optional |  `[]`  |
 | <a id="kt_jvm_test-kotlinc_opts"></a>kotlinc_opts |  Kotlinc options to be used when compiling this target. These opts if provided will be used instead of the ones provided to the toolchain.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
 | <a id="kt_jvm_test-main_class"></a>main_class |  -   | String | optional |  `"com.google.testing.junit.runner.BazelTestRunner"`  |
 | <a id="kt_jvm_test-manifest_lines"></a>manifest_lines |  Lines to add to the main section of the manifest of the output jar, each in the form `Name: value`. They follow the `Target-Label` and `Injecting-Rule-Kind` attributes the rules write. A line that repeats them, `Manifest-Version` or `Created-By` is rejected. As in the `deploy_manifest_lines` attribute of `java_binary`, `Multi-Release`, `Add-Exports` and `Add-Opens` lines are not copied as they are: singlejar merges them and writes them in its normalized form, and `Multi-Release` takes `true` or `false`. A target without `srcs` and `resources` (and, for a library, `kmp_fragments`) has no jar of its own and rejects the attribute.   | List of strings | optional |  `[]`  |
@@ -1098,8 +1100,8 @@ whose konan targets compile them, e.g. its `srcs_apple` for the Apple targets.
 <pre>
 load("@rules_kotlin//kotlin:kmp.bzl", "kt_multiplatform_library")
 
-kt_multiplatform_library(<a href="#kt_multiplatform_library-name">name</a>, <a href="#kt_multiplatform_library-platforms">platforms</a>, <a href="#kt_multiplatform_library-aliases">aliases</a>, <a href="#kt_multiplatform_library-srcs">srcs</a>, <a href="#kt_multiplatform_library-deps">deps</a>, <a href="#kt_multiplatform_library-exports">exports</a>, <a href="#kt_multiplatform_library-plugins">plugins</a>, <a href="#kt_multiplatform_library-jvm">jvm</a>, <a href="#kt_multiplatform_library-android">android</a>,
-                         <a href="#kt_multiplatform_library-native">native</a>, <a href="#kt_multiplatform_library-visibility">visibility</a>, <a href="#kt_multiplatform_library-tags">tags</a>, <a href="#kt_multiplatform_library-testonly">testonly</a>, <a href="#kt_multiplatform_library-kwargs">**kwargs</a>)
+kt_multiplatform_library(<a href="#kt_multiplatform_library-name">name</a>, <a href="#kt_multiplatform_library-platforms">platforms</a>, <a href="#kt_multiplatform_library-aliases">aliases</a>, <a href="#kt_multiplatform_library-srcs">srcs</a>, <a href="#kt_multiplatform_library-deps">deps</a>, <a href="#kt_multiplatform_library-exports">exports</a>, <a href="#kt_multiplatform_library-plugins">plugins</a>, <a href="#kt_multiplatform_library-opts">opts</a>, <a href="#kt_multiplatform_library-resources">resources</a>,
+                         <a href="#kt_multiplatform_library-jvm">jvm</a>, <a href="#kt_multiplatform_library-android">android</a>, <a href="#kt_multiplatform_library-native">native</a>, <a href="#kt_multiplatform_library-visibility">visibility</a>, <a href="#kt_multiplatform_library-tags">tags</a>, <a href="#kt_multiplatform_library-testonly">testonly</a>, <a href="#kt_multiplatform_library-kwargs">**kwargs</a>)
 </pre>
 
 Declares a Kotlin Multiplatform library: a library per platform, the fragments they share, `<name>.fragments` and an alias.
@@ -1116,9 +1118,10 @@ hierarchy of Kotlin Multiplatform, whose inner nodes are groups:
             +-- macos: macos_arm64
             +-- ios: ios_arm64, ios_simulator_arm64, ios_x64
 
-The `srcs`, `deps`, `exports` and `plugins` of the macro are those of every platform, the ones
-of `common`. A group or a platform has its own lists, those of the platforms at or below it, as
-`<attr>_<qualifier>`, e.g. `srcs_ios`, `deps_apple`, `exports_native` or `plugins_linux_x64`.
+The `srcs`, `deps`, `exports`, `plugins`, `opts` and `resources` of the macro are those of
+every platform, the ones of `common`. A group or a platform has its own lists, those of the
+platforms at or below it, as `<attr>_<qualifier>`, e.g. `srcs_ios`, `deps_apple`,
+`exports_native`, `plugins_linux_x64`, `opts_native` or `resources_jvm`.
 `aliases` names the sets of platforms that no group gathers, e.g. `non_android` for `jvm` and
 the konan targets, and an alias has its lists as a group has: `srcs_non_android` or
 `deps_non_android`. A group, a platform or an alias is above another when the hierarchy puts it
@@ -1138,10 +1141,22 @@ label. A library of a single platform whose sources are all in one list, e.g. `s
 them as the sources of that platform, without fragments and so without the restrictions of
 `kmp_fragments`: `expect` and `actual` declarations need sources in a second list.
 
+The `opts` are compiler options, as written on the command line of the compiler: those of
+`linux_x64` are `opts + opts_native + opts_linux + opts_linux_x64`, in this order and with
+nothing removed, so an option of a more specific list comes last and a flag may be given
+twice. kotlinc gets them for the JVM and Android, after the options of the toolchain or of
+`kotlinc_opts`, and konanc for each konan target, so an option that only one of the two
+compilers takes belongs to `opts_jvm`, `opts_android` or `opts_native`. The `resources` are
+those of the JVM and of the Android library, which get the lists of the qualifiers covering
+them, e.g. `resources + resources_jvm`: Kotlin/Native has no resources, so the konan targets
+that a list also covers get none of it, and the resources of a list that covers neither `jvm`
+nor `android`, e.g. `resources_ios`, are an error. A library has one `resource_strip_prefix`,
+the one of `jvm` or `android`, for all its resources.
+
 The macro checks the declaration when it is called and fails with what to change, e.g. for
 sources of a group none of whose platforms `platforms` lists, a list given as a select() it
-cannot read, a label that a list repeats from a list above it, or a source that two lists
-name, neither above the other.
+cannot read, a label that a list repeats from a list above it, a source that two lists
+name, neither above the other, or resources for an Android library that compiles no source.
 
 
 **PARAMETERS**
@@ -1156,13 +1171,15 @@ name, neither above the other.
 | <a id="kt_multiplatform_library-deps"></a>deps |  the deps of every platform, a list of labels. Each resolves for every platform: an alias selecting the variant of the platform, such as those of `kmp_maven`, or another kt_multiplatform_library. The deps of only some platforms are those of a group, a platform or an alias, e.g. `deps_jvm`.   |  `[]` |
 | <a id="kt_multiplatform_library-exports"></a>exports |  the exports of every platform, a list of labels; like `deps`, each resolves for every platform.   |  `[]` |
 | <a id="kt_multiplatform_library-plugins"></a>plugins |  the Kotlin compiler plugins of every platform, a list of kt_compiler_plugin targets, the only kind kt_native_library takes.   |  `[]` |
-| <a id="kt_multiplatform_library-jvm"></a>jvm |  the other attributes of the kt_jvm_library `<name>_jvm`, e.g. `dict(resources = [...])`; its srcs, deps, exports and plugins are `srcs_jvm`, `deps_jvm`, `exports_jvm` and `plugins_jvm`.   |  `None` |
+| <a id="kt_multiplatform_library-opts"></a>opts |  the compiler options of every platform, a list of strings that kotlinc and konanc both take, e.g. `["-opt-in=kotlin.ExperimentalStdlibApi"]`. Those of only some platforms are the opts of a group, a platform or an alias, e.g. `opts_native` or `opts_jvm`.   |  `[]` |
+| <a id="kt_multiplatform_library-resources"></a>resources |  the resources of the JVM and of the Android library, a list of labels of files. Those of one of them are `resources_jvm` or `resources_android`.   |  `[]` |
+| <a id="kt_multiplatform_library-jvm"></a>jvm |  the other attributes of the kt_jvm_library `<name>_jvm`, e.g. `dict(resource_strip_prefix = "jvmMain/resources")`; its srcs, deps, exports, plugins, opts and resources are `srcs_jvm`, `deps_jvm`, `exports_jvm`, `plugins_jvm`, `opts_jvm` and `resources_jvm`. Its `kotlinc_opts`, the label of a `kt_kotlinc_options`, replace the options of the toolchain, and the opts follow them.   |  `None` |
 | <a id="kt_multiplatform_library-android"></a>android |  the other attributes of the kt_android_library `<name>_android`, e.g. `dict(manifest = "AndroidManifest.xml", custom_package = "org.example")`.   |  `None` |
-| <a id="kt_multiplatform_library-native"></a>native |  the other attributes of the kt_native_library `<name>_native`, e.g. `dict(opts = ["-opt-in=kotlin.ExperimentalStdlibApi"])`, for each of its konan targets. A value of only some targets is a select() on `@rules_kotlin//kotlin/native/platforms:is_<konan target>`.   |  `None` |
+| <a id="kt_multiplatform_library-native"></a>native |  the other attributes of the kt_native_library `<name>_native`, e.g. `dict(module_name = "shared")`, for each of its konan targets. A value of only some targets is a select() on `@rules_kotlin//kotlin/native/platforms:is_<konan target>`; its options are `opts_native`, or those of a group or a konan target, e.g. `opts_ios`.   |  `None` |
 | <a id="kt_multiplatform_library-visibility"></a>visibility |  the visibility of the targets; the fragments are private.   |  `None` |
 | <a id="kt_multiplatform_library-tags"></a>tags |  the tags of the targets.   |  `[]` |
 | <a id="kt_multiplatform_library-testonly"></a>testonly |  whether the targets are testonly.   |  `False` |
-| <a id="kt_multiplatform_library-kwargs"></a>kwargs |  the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`: `<attr>` is `srcs`, `deps`, `exports` or `plugins`, and `<qualifier>` a group, `native`, `linux`, `apple`, `macos` or `ios`, a platform, or an alias. Each is a list of labels; an empty one is the same as none. The deps, exports and plugins of `jvm` and `android`, whose libraries build a single platform, may also be or end with a select(). The other keyword arguments are attributes common to every rule, e.g. `features`, of every target.   |  none |
+| <a id="kt_multiplatform_library-kwargs"></a>kwargs |  the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`: `<attr>` is `srcs`, `deps`, `exports`, `plugins`, `opts` or `resources`, and `<qualifier>` a group, `native`, `linux`, `apple`, `macos` or `ios`, a platform, or an alias. Each is a list of labels, or of strings for `opts`; an empty one is the same as none. The deps, exports, plugins, opts and resources of `jvm` and `android`, whose libraries build a single platform, may also be or end with a select(). The other keyword arguments are attributes common to every rule, e.g. `features`, of every target.   |  none |
 
 
 <a id="kt_multiplatform_test"></a>
@@ -1172,24 +1189,30 @@ name, neither above the other.
 <pre>
 load("@rules_kotlin//kotlin:kmp.bzl", "kt_multiplatform_test")
 
-kt_multiplatform_test(<a href="#kt_multiplatform_test-name">name</a>, <a href="#kt_multiplatform_test-library">library</a>, <a href="#kt_multiplatform_test-platforms">platforms</a>, <a href="#kt_multiplatform_test-aliases">aliases</a>, <a href="#kt_multiplatform_test-srcs">srcs</a>, <a href="#kt_multiplatform_test-deps">deps</a>, <a href="#kt_multiplatform_test-plugins">plugins</a>, <a href="#kt_multiplatform_test-jvm">jvm</a>, <a href="#kt_multiplatform_test-android">android</a>, <a href="#kt_multiplatform_test-native">native</a>,
-                      <a href="#kt_multiplatform_test-ios">ios</a>, <a href="#kt_multiplatform_test-ios_test_rule">ios_test_rule</a>, <a href="#kt_multiplatform_test-visibility">visibility</a>, <a href="#kt_multiplatform_test-tags">tags</a>, <a href="#kt_multiplatform_test-kwargs">**kwargs</a>)
+kt_multiplatform_test(<a href="#kt_multiplatform_test-name">name</a>, <a href="#kt_multiplatform_test-library">library</a>, <a href="#kt_multiplatform_test-platforms">platforms</a>, <a href="#kt_multiplatform_test-aliases">aliases</a>, <a href="#kt_multiplatform_test-srcs">srcs</a>, <a href="#kt_multiplatform_test-deps">deps</a>, <a href="#kt_multiplatform_test-plugins">plugins</a>, <a href="#kt_multiplatform_test-opts">opts</a>, <a href="#kt_multiplatform_test-resources">resources</a>, <a href="#kt_multiplatform_test-jvm">jvm</a>,
+                      <a href="#kt_multiplatform_test-android">android</a>, <a href="#kt_multiplatform_test-native">native</a>, <a href="#kt_multiplatform_test-ios">ios</a>, <a href="#kt_multiplatform_test-ios_test_rule">ios_test_rule</a>, <a href="#kt_multiplatform_test-visibility">visibility</a>, <a href="#kt_multiplatform_test-tags">tags</a>, <a href="#kt_multiplatform_test-kwargs">**kwargs</a>)
 </pre>
 
 Declares the tests of a Kotlin Multiplatform library: a test per platform, the test fragments they share, `<name>.fragments` and a test_suite.
 
 Experimental. The test sources are declared as the sources of `kt_multiplatform_library` are:
-`platforms` lists the platforms to test, `srcs`, `deps` and `plugins` are those of every
-platform, a group, a platform or an alias of `aliases` has its own as `<attr>_<qualifier>`, e.g.
-`srcs_jvm`, `srcs_native` or `deps_non_android`, and each platform compiles the lists of the
-groups and aliases above it and its own. The test sources of a group or an alias are a K2
-fragment of the tests of its platforms, named after it, so a common test can use an `expect`
-helper that each platform implements with `actual`. Running `<name>.fragments` prints the
-derived test fragments. The platforms and the aliases are those of the test, not of the
-library: they may be fewer, and the test may declare aliases of its own. A test of a single
-platform whose sources are all in one list, e.g. `srcs`, compiles them as the sources of that
-platform, without fragments and so without the restrictions of `kmp_fragments`, whatever the
-platforms of the library: `expect` and `actual` declarations need sources in a second list.
+`platforms` lists the platforms to test, `srcs`, `deps`, `plugins`, `opts` and `resources` are
+those of every platform, a group, a platform or an alias of `aliases` has its own as
+`<attr>_<qualifier>`, e.g. `srcs_jvm`, `srcs_native`, `deps_non_android` or `opts_ios`, and
+each platform compiles the lists of the groups and aliases above it and its own. The `opts`
+are compiler options, which kotlinc and konanc get as written, those of a more specific list
+last, and the `resources` are those of the JVM and of the Android test: the native test takes
+its files as `data` in `native`, and the iOS test as `resources` in `ios`, an attribute of
+`ios_test_rule`.
+
+The test sources of a group or an alias are a K2 fragment of the tests of its platforms, named
+after it, so a common test can use an `expect` helper that each platform implements with
+`actual`. Running `<name>.fragments` prints the derived test fragments. The platforms and the
+aliases are those of the test, not of the library: they may be fewer, and the test may declare
+aliases of its own. A test of a single platform whose sources are all in one list, e.g.
+`srcs`, compiles them as the sources of that platform, without fragments and so without the
+restrictions of `kmp_fragments`, whatever the platforms of the library: `expect` and `actual`
+declarations need sources in a second list.
 
 The test of a platform is a `kt_jvm_test`, a `kt_android_local_test` or a `kt_native_test`
 whose `associates` are the library of that platform, `<library>_jvm`, `<library>_android` or
@@ -1264,8 +1287,8 @@ tests with; when `ios` does not set `minimum_os_version`, which the macro has no
 when `ios` sets `associates`, which the macro sets; and when the `deps` of `ios` are neither
 a list of labels nor a select(). An `ios_test_rule` without iOS targets is allowed, so a
 wrapper of the macro can always pass it. With iOS targets as the only konan targets, the macro
-declares no native test, and fails when `native` sets an attribute other than `opts`,
-`link_opts` and `module_name`, e.g. `data` or `args`, which nothing would take.
+declares no native test, and fails when `native` sets an attribute other than `link_opts` and
+`module_name`, e.g. `data` or `args`, which nothing would take.
 
 
 **PARAMETERS**
@@ -1280,13 +1303,15 @@ declares no native test, and fails when `native` sets an attribute other than `o
 | <a id="kt_multiplatform_test-srcs"></a>srcs |  the test sources of every platform, a list of labels, e.g. those of Gradle's `commonTest`. Those of only some platforms are the srcs of a group, a platform or an alias, e.g. `srcs_jvm` for `jvmTest`.   |  `[]` |
 | <a id="kt_multiplatform_test-deps"></a>deps |  the deps of the test of every platform, a list of labels, each of which resolves for every platform. Those of only some platforms are the deps of a group, a platform or an alias, e.g. `deps_jvm` for `kotlin-test-junit`.   |  `[]` |
 | <a id="kt_multiplatform_test-plugins"></a>plugins |  the Kotlin compiler plugins of every platform, a list of kt_compiler_plugin targets.   |  `[]` |
-| <a id="kt_multiplatform_test-jvm"></a>jvm |  the other attributes of the kt_jvm_test `<name>_jvm`, e.g. `dict(jvm_flags = [...])`; its srcs, deps and plugins are `srcs_jvm`, `deps_jvm` and `plugins_jvm`.   |  `None` |
+| <a id="kt_multiplatform_test-opts"></a>opts |  the compiler options of the test of every platform, a list of strings that kotlinc and konanc both take, e.g. `["-opt-in=kotlin.ExperimentalStdlibApi"]`. Those of only some platforms are the opts of a group, a platform or an alias, e.g. `opts_native`, which `<name>_native` and `<name>_ios_lib` get, or `opts_ios`, which `<name>_ios_lib` gets.   |  `[]` |
+| <a id="kt_multiplatform_test-resources"></a>resources |  the resources of the JVM and of the Android test, a list of labels of files, on the classpath of both. Those of one of them are `resources_jvm` or `resources_android`.   |  `[]` |
+| <a id="kt_multiplatform_test-jvm"></a>jvm |  the other attributes of the kt_jvm_test `<name>_jvm`, e.g. `dict(jvm_flags = [...])`; its srcs, deps, plugins, opts and resources are `srcs_jvm`, `deps_jvm`, `plugins_jvm`, `opts_jvm` and `resources_jvm`.   |  `None` |
 | <a id="kt_multiplatform_test-android"></a>android |  the other attributes of the kt_android_local_test `<name>_android`, e.g. `dict(manifest = "AndroidManifest.xml")`.   |  `None` |
-| <a id="kt_multiplatform_test-native"></a>native |  the other attributes of the kt_native_test `<name>_native`, e.g. `dict(opts = ["-opt-in=kotlin.ExperimentalStdlibApi"])`, for each of its konan targets. Those of the compilation and of the link, `opts`, `link_opts` and `module_name`, are also attributes of `<name>_ios_lib`; the others, e.g. `data` or `args`, are of the native test alone, and an error when `platforms` lists no konan target other than those of iOS.   |  `None` |
-| <a id="kt_multiplatform_test-ios"></a>ios |  the other attributes of the test `<name>_ios`, those of `ios_test_rule`, e.g. `dict(minimum_os_version = "15.0", runner = ...)`. `minimum_os_version` is required with iOS targets. Its `deps` are the other libraries that the test bundle links, after `<name>_ios_lib`: targets with a `CcInfo`, e.g. an `objc_library` or a `swift_library`, a list of labels that may be or end with a select(); the deps of the Kotlin tests are `deps_ios`. The macro sets `collect_code_coverage` to False unless `ios` sets it: Kotlin/Native code is not instrumented, and the runner of rules_apple fails a test of `bazel coverage` whose process wrote no profile. A test with `deps` to cover sets it to True, in a build with `--experimental_use_llvm_covmap`: without that flag, a coverage build compiles the Objective-C sources of any target for the gcov format, whose runtime a test bundle does not link.   |  `None` |
+| <a id="kt_multiplatform_test-native"></a>native |  the other attributes of the kt_native_test `<name>_native`, e.g. `dict(data = ["fixtures/greeting.txt"])`, for each of its konan targets. Those of the link, `link_opts` and `module_name`, are also attributes of `<name>_ios_lib`; the others, e.g. `data` or `args`, are of the native test alone, and an error when `platforms` lists no konan target other than those of iOS.   |  `None` |
+| <a id="kt_multiplatform_test-ios"></a>ios |  the other attributes of the test `<name>_ios`, those of `ios_test_rule`, e.g. `dict(minimum_os_version = "15.0", runner = ...)`. `minimum_os_version` is required with iOS targets. Its `resources` are the files of the test bundle, an attribute of the rule and no list of the macro. Its `deps` are the other libraries that the test bundle links, after `<name>_ios_lib`: targets with a `CcInfo`, e.g. an `objc_library` or a `swift_library`, a list of labels that may be or end with a select(); the deps of the Kotlin tests are `deps_ios`. The macro sets `collect_code_coverage` to False unless `ios` sets it: Kotlin/Native code is not instrumented, and the runner of rules_apple fails a test of `bazel coverage` whose process wrote no profile. A test with `deps` to cover sets it to True, in a build with `--experimental_use_llvm_covmap`: without that flag, a coverage build compiles the Objective-C sources of any target for the gcov format, whose runtime a test bundle does not link.   |  `None` |
 | <a id="kt_multiplatform_test-ios_test_rule"></a>ios_test_rule |  the rule that bundles and runs the tests of the iOS targets: the `ios_unit_test` of rules_apple, loaded from `@rules_apple//apple:ios.bzl`, or a macro that takes its `name`, `deps`, `minimum_os_version`, `collect_code_coverage` and the attributes of a test. Its `deps` are `<name>_ios_lib` and then the `deps` of `ios`. It is required with iOS targets, and unused without.   |  `None` |
 | <a id="kt_multiplatform_test-visibility"></a>visibility |  the visibility of the tests, of `<name>.fragments` and of the test_suite; the fragments are private.   |  `None` |
 | <a id="kt_multiplatform_test-tags"></a>tags |  the tags of the targets.   |  `[]` |
-| <a id="kt_multiplatform_test-kwargs"></a>kwargs |  the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`: `<attr>` is `srcs`, `deps` or `plugins`. Each is a list of labels; the deps and plugins of `jvm` and `android` may also be or end with a select(). The other keyword arguments are attributes of every test, e.g. `size`, `timeout`, `env` or `target_compatible_with`; `shard_count` is not one of the iOS test.   |  none |
+| <a id="kt_multiplatform_test-kwargs"></a>kwargs |  the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`: `<attr>` is `srcs`, `deps`, `plugins`, `opts` or `resources`. Each is a list of labels, or of strings for `opts`; the deps, plugins, opts and resources of `jvm` and `android` may also be or end with a select(). The other keyword arguments are attributes of every test, e.g. `size`, `timeout`, `env` or `target_compatible_with`; `shard_count` is not one of the iOS test.   |  none |
 
 

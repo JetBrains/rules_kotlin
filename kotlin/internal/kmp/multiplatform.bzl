@@ -8,13 +8,15 @@ as a K2 fragment (see derive.bzl). With the name `shared`, the macro declares:
 - shared_fragment_<fragment>: a private kt_kmp_fragment per fragment (see fragment.bzl);
 - shared_jvm: when `platforms` lists `jvm`, a kt_jvm_library of the attributes of `jvm`, whose srcs
   are the sources only the JVM compiles, whose kmp_fragments are the fragments those refine, and
-  whose deps, exports and plugins are the lists of the qualifiers covering `jvm`;
+  whose deps, exports, plugins and resources are the lists of the qualifiers covering `jvm`, and
+  whose kmp_opts are their opts;
 - shared_android: when `platforms` lists `android`, a kt_android_library of the attributes of
   `android`, the same way;
 - shared_native: when `platforms` lists konan targets, a kt_native_library of the attributes of
   `native` that compiles, for the konan target of the build's platform, the sources only that
-  target compiles and the fragments they refine, against the lists of the qualifiers covering it;
-  it is incompatible with other platforms;
+  target compiles and the fragments they refine, with the opts and against the deps, exports and
+  plugins of the qualifiers covering it; it has no resources, and is incompatible with other
+  platforms;
 - shared_srcs: a filegroup of the sources of every platform;
 - shared.fragments: an executable target printing the derived fragment graph;
 - shared: an alias of shared_native for a Kotlin/Native consumer, of shared_android for an Android
@@ -37,9 +39,25 @@ load(":declaration.bzl", "parse_declaration", "platform_list")
 load(":derive.bzl", "derive_fragments", "format_fragments")
 load(":fragment.bzl", "kt_kmp_fragment", "kt_kmp_fragments_graph")
 
-# The lists of the library of a platform that the macro concatenates from the qualifiers covering
-# the platform; the srcs are the fragments and the leaf instead.
-_CONCATENATED_ATTRS = ["deps", "exports", "plugins"]
+# The lists of the JVM and of the Android library that the macro concatenates from the qualifiers
+# covering the platform, each with the attribute of the library that takes it; the srcs are the
+# fragments and the leaf instead. The options follow those of the toolchain or of `kotlinc_opts`,
+# a label, in an attribute of their own.
+_JVM_LISTS = {
+    "deps": "deps",
+    "exports": "exports",
+    "opts": "kmp_opts",
+    "plugins": "plugins",
+    "resources": "resources",
+}
+
+# Those of the native library, which has no resources.
+_NATIVE_LISTS = {
+    "deps": "deps",
+    "exports": "exports",
+    "opts": "opts",
+    "plugins": "plugins",
+}
 
 _DEFAULT = "//conditions:default"
 
@@ -221,6 +239,38 @@ def leaf_fragments(name, derived, platform):
     """
     return [":" + _fragment_target(name, fragment) for fragment in derived.leaf_refines[platform]]
 
+def android_resources_error(declaration, derived):
+    """The error of resources for an Android library that compiles no source, or None.
+
+    kt_android_library builds a jar from its sources and its fragments alone: without them it only
+    exports its deps, and would leave the resources out without a word, where kt_jvm_library
+    builds a jar of resources.
+
+    Args:
+      declaration: a struct returned by `parse_declaration` for a library, without error.
+      derived: the fragments `derive_fragments` returns for its sources.
+
+    Returns:
+      The message, which names the lists whose resources `android` receives, or None when the
+      declaration does not list `android`, when `android` compiles sources or when it receives
+      no resources.
+    """
+    if "android" not in declaration.targeted or derived.leaf_srcs["android"] or derived.leaf_refines["android"]:
+        return None
+    lists = [
+        "resources" if qualifier == declaration.hierarchy.root else "resources_" + qualifier
+        for qualifier in declaration.qualifiers.of_platform["android"]
+        if qualifier in declaration.lists["resources"]
+    ]
+    if not lists:
+        return None
+    return ("the Android library receives %s, but android compiles no source, and a kt_android_library without " +
+            "sources builds no jar to hold resources: list sources for android, e.g. in srcs_android, or remove " +
+            "%s") % (
+        ", ".join(lists[:-1]) + " and " + lists[-1] if len(lists) > 1 else lists[0],
+        "them" if len(lists) > 1 else "it",
+    )
+
 def kt_multiplatform_library(
         name,
         platforms = None,
@@ -229,6 +279,8 @@ def kt_multiplatform_library(
         deps = [],
         exports = [],
         plugins = [],
+        opts = [],
+        resources = [],
         jvm = None,
         android = None,
         native = None,
@@ -250,9 +302,10 @@ def kt_multiplatform_library(
                 +-- macos: macos_arm64
                 +-- ios: ios_arm64, ios_simulator_arm64, ios_x64
 
-    The `srcs`, `deps`, `exports` and `plugins` of the macro are those of every platform, the ones
-    of `common`. A group or a platform has its own lists, those of the platforms at or below it, as
-    `<attr>_<qualifier>`, e.g. `srcs_ios`, `deps_apple`, `exports_native` or `plugins_linux_x64`.
+    The `srcs`, `deps`, `exports`, `plugins`, `opts` and `resources` of the macro are those of
+    every platform, the ones of `common`. A group or a platform has its own lists, those of the
+    platforms at or below it, as `<attr>_<qualifier>`, e.g. `srcs_ios`, `deps_apple`,
+    `exports_native`, `plugins_linux_x64`, `opts_native` or `resources_jvm`.
     `aliases` names the sets of platforms that no group gathers, e.g. `non_android` for `jvm` and
     the konan targets, and an alias has its lists as a group has: `srcs_non_android` or
     `deps_non_android`. A group, a platform or an alias is above another when the hierarchy puts it
@@ -272,10 +325,22 @@ def kt_multiplatform_library(
     them as the sources of that platform, without fragments and so without the restrictions of
     `kmp_fragments`: `expect` and `actual` declarations need sources in a second list.
 
+    The `opts` are compiler options, as written on the command line of the compiler: those of
+    `linux_x64` are `opts + opts_native + opts_linux + opts_linux_x64`, in this order and with
+    nothing removed, so an option of a more specific list comes last and a flag may be given
+    twice. kotlinc gets them for the JVM and Android, after the options of the toolchain or of
+    `kotlinc_opts`, and konanc for each konan target, so an option that only one of the two
+    compilers takes belongs to `opts_jvm`, `opts_android` or `opts_native`. The `resources` are
+    those of the JVM and of the Android library, which get the lists of the qualifiers covering
+    them, e.g. `resources + resources_jvm`: Kotlin/Native has no resources, so the konan targets
+    that a list also covers get none of it, and the resources of a list that covers neither `jvm`
+    nor `android`, e.g. `resources_ios`, are an error. A library has one `resource_strip_prefix`,
+    the one of `jvm` or `android`, for all its resources.
+
     The macro checks the declaration when it is called and fails with what to change, e.g. for
     sources of a group none of whose platforms `platforms` lists, a list given as a select() it
-    cannot read, a label that a list repeats from a list above it, or a source that two lists
-    name, neither above the other.
+    cannot read, a label that a list repeats from a list above it, a source that two lists
+    name, neither above the other, or resources for an Android library that compiles no source.
 
     Args:
       name: the name of the alias, and the prefix of the names of the other targets. The alias is
@@ -304,29 +369,37 @@ def kt_multiplatform_library(
         platform.
       plugins: the Kotlin compiler plugins of every platform, a list of kt_compiler_plugin targets,
         the only kind kt_native_library takes.
-      jvm: the other attributes of the kt_jvm_library `<name>_jvm`, e.g. `dict(resources = [...])`;
-        its srcs, deps, exports and plugins are `srcs_jvm`, `deps_jvm`, `exports_jvm` and
-        `plugins_jvm`.
+      opts: the compiler options of every platform, a list of strings that kotlinc and konanc both
+        take, e.g. `["-opt-in=kotlin.ExperimentalStdlibApi"]`. Those of only some platforms are
+        the opts of a group, a platform or an alias, e.g. `opts_native` or `opts_jvm`.
+      resources: the resources of the JVM and of the Android library, a list of labels of files.
+        Those of one of them are `resources_jvm` or `resources_android`.
+      jvm: the other attributes of the kt_jvm_library `<name>_jvm`, e.g.
+        `dict(resource_strip_prefix = "jvmMain/resources")`; its srcs, deps, exports, plugins, opts
+        and resources are `srcs_jvm`, `deps_jvm`, `exports_jvm`, `plugins_jvm`, `opts_jvm` and
+        `resources_jvm`. Its `kotlinc_opts`, the label of a `kt_kotlinc_options`, replace the
+        options of the toolchain, and the opts follow them.
       android: the other attributes of the kt_android_library `<name>_android`, e.g.
         `dict(manifest = "AndroidManifest.xml", custom_package = "org.example")`.
       native: the other attributes of the kt_native_library `<name>_native`, e.g.
-        `dict(opts = ["-opt-in=kotlin.ExperimentalStdlibApi"])`, for each of its konan targets. A
-        value of only some targets is a select() on
-        `@rules_kotlin//kotlin/native/platforms:is_<konan target>`.
+        `dict(module_name = "shared")`, for each of its konan targets. A value of only some
+        targets is a select() on `@rules_kotlin//kotlin/native/platforms:is_<konan target>`; its
+        options are `opts_native`, or those of a group or a konan target, e.g. `opts_ios`.
       visibility: the visibility of the targets; the fragments are private.
       tags: the tags of the targets.
       testonly: whether the targets are testonly.
       **kwargs: the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`:
-        `<attr>` is `srcs`, `deps`, `exports` or `plugins`, and `<qualifier>` a group, `native`,
-        `linux`, `apple`, `macos` or `ios`, a platform, or an alias. Each is a list of labels; an
-        empty one is the same as none. The deps, exports and plugins of `jvm` and `android`, whose
-        libraries build a single platform, may also be or end with a select(). The other keyword
-        arguments are attributes common to every rule, e.g. `features`, of every target.
+        `<attr>` is `srcs`, `deps`, `exports`, `plugins`, `opts` or `resources`, and `<qualifier>`
+        a group, `native`, `linux`, `apple`, `macos` or `ios`, a platform, or an alias. Each is a
+        list of labels, or of strings for `opts`; an empty one is the same as none. The deps,
+        exports, plugins, opts and resources of `jvm` and `android`, whose libraries build a
+        single platform, may also be or end with a select(). The other keyword arguments are
+        attributes common to every rule, e.g. `features`, of every target.
     """
     normalize, label_of = label_formatter()
     declaration = parse_declaration(
         platforms,
-        {"deps": deps, "exports": exports, "plugins": plugins, "srcs": srcs},
+        {"deps": deps, "exports": exports, "opts": opts, "plugins": plugins, "resources": resources, "srcs": srcs},
         {"android": android, "jvm": jvm, "native": native},
         kwargs,
         aliases = aliases,
@@ -340,18 +413,21 @@ def kt_multiplatform_library(
         for qualifier, labels in declaration.lists["srcs"].items()
     }
     derived = derive_fragments(qualifier_srcs, declaration.qualifiers)
+    error = android_resources_error(declaration, derived)
+    if error:
+        fail("kt_multiplatform_library %s: %s" % (name, error))
     rule_attrs = dict(declaration.rule_attrs, tags = tags, testonly = testonly, visibility = visibility)
 
     def _fragments(platform):
         return leaf_fragments(name, derived, platform)
 
-    def _platform_lists(platform):
-        return {attr: platform_list(declaration, attr, platform) for attr in _CONCATENATED_ATTRS}
+    def _platform_lists(platform, lists):
+        return {rule_attr: platform_list(declaration, attr, platform) for attr, rule_attr in lists.items()}
 
     declare_fragments(name, derived, **dict(rule_attrs, visibility = ["//visibility:private"]))
 
     if "jvm" in declaration.targeted:
-        jvm_attrs = dict(declaration.settings["jvm"], **_platform_lists("jvm"))
+        jvm_attrs = dict(declaration.settings["jvm"], **_platform_lists("jvm", _JVM_LISTS))
 
         # kt_jvm_library takes no deps without sources, which only a compilation reads: the library of
         # a JVM that compiles no source keeps them for the runtime classpath of its dependents.
@@ -369,14 +445,14 @@ def kt_multiplatform_library(
             name = name + "_android",
             srcs = derived.leaf_srcs["android"],
             kmp_fragments = _fragments("android"),
-            **dict(rule_attrs, **dict(declaration.settings["android"], **_platform_lists("android")))
+            **dict(rule_attrs, **dict(declaration.settings["android"], **_platform_lists("android", _JVM_LISTS)))
         )
 
     konan_targets = declaration.targeted.get("native", [])
     if konan_targets:
         def _native_lists(target):
             return dict(
-                _platform_lists(target),
+                _platform_lists(target, _NATIVE_LISTS),
                 kmp_fragments = _fragments(target),
                 srcs = derived.leaf_srcs[target],
             )

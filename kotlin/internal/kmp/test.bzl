@@ -70,15 +70,29 @@ load(
     "leaf_fragments",
 )
 
-# The lists of the test of a platform that the macro concatenates from the qualifiers covering the
-# platform; the srcs are the fragments and the leaf instead.
-_CONCATENATED_ATTRS = ["deps", "plugins"]
+# The lists of the JVM and of the Android test that the macro concatenates from the qualifiers
+# covering the platform, each with the attribute of the test that takes it; the srcs are the
+# fragments and the leaf instead. The options follow those of the toolchain or of `kotlinc_opts`,
+# a label, in an attribute of their own.
+_JVM_LISTS = {
+    "deps": "deps",
+    "opts": "kmp_opts",
+    "plugins": "plugins",
+    "resources": "resources",
+}
+
+# Those of the native test and of the library of the iOS tests, which have no resources.
+_NATIVE_LISTS = {
+    "deps": "deps",
+    "opts": "opts",
+    "plugins": "plugins",
+}
 
 # What the macro sets on the test of a platform, besides its lists and its kmp_fragments.
 _ASSOCIATES = "associates"
 
-# The attributes of `native` that the library of the iOS tests takes too, those of the compilation
-# and of the link: the others are of kt_native_test, which runs on the exec host.
+# The attributes of the native test that the library of the iOS tests takes too, those of the
+# compilation and of the link: the others are of kt_native_test, which runs on the exec host.
 _IOS_LIBRARY_ATTRS = [attr for attr in LINK_ATTRS if not attr.startswith("_")]
 
 # Those a declaration can set in `native`: the others are lists of the macro.
@@ -263,6 +277,8 @@ def kt_multiplatform_test(
         srcs = [],
         deps = [],
         plugins = [],
+        opts = [],
+        resources = [],
         jvm = None,
         android = None,
         native = None,
@@ -274,17 +290,23 @@ def kt_multiplatform_test(
     """Declares the tests of a Kotlin Multiplatform library: a test per platform, the test fragments they share, `<name>.fragments` and a test_suite.
 
     Experimental. The test sources are declared as the sources of `kt_multiplatform_library` are:
-    `platforms` lists the platforms to test, `srcs`, `deps` and `plugins` are those of every
-    platform, a group, a platform or an alias of `aliases` has its own as `<attr>_<qualifier>`, e.g.
-    `srcs_jvm`, `srcs_native` or `deps_non_android`, and each platform compiles the lists of the
-    groups and aliases above it and its own. The test sources of a group or an alias are a K2
-    fragment of the tests of its platforms, named after it, so a common test can use an `expect`
-    helper that each platform implements with `actual`. Running `<name>.fragments` prints the
-    derived test fragments. The platforms and the aliases are those of the test, not of the
-    library: they may be fewer, and the test may declare aliases of its own. A test of a single
-    platform whose sources are all in one list, e.g. `srcs`, compiles them as the sources of that
-    platform, without fragments and so without the restrictions of `kmp_fragments`, whatever the
-    platforms of the library: `expect` and `actual` declarations need sources in a second list.
+    `platforms` lists the platforms to test, `srcs`, `deps`, `plugins`, `opts` and `resources` are
+    those of every platform, a group, a platform or an alias of `aliases` has its own as
+    `<attr>_<qualifier>`, e.g. `srcs_jvm`, `srcs_native`, `deps_non_android` or `opts_ios`, and
+    each platform compiles the lists of the groups and aliases above it and its own. The `opts`
+    are compiler options, which kotlinc and konanc get as written, those of a more specific list
+    last, and the `resources` are those of the JVM and of the Android test: the native test takes
+    its files as `data` in `native`, and the iOS test as `resources` in `ios`, an attribute of
+    `ios_test_rule`.
+
+    The test sources of a group or an alias are a K2 fragment of the tests of its platforms, named
+    after it, so a common test can use an `expect` helper that each platform implements with
+    `actual`. Running `<name>.fragments` prints the derived test fragments. The platforms and the
+    aliases are those of the test, not of the library: they may be fewer, and the test may declare
+    aliases of its own. A test of a single platform whose sources are all in one list, e.g.
+    `srcs`, compiles them as the sources of that platform, without fragments and so without the
+    restrictions of `kmp_fragments`, whatever the platforms of the library: `expect` and `actual`
+    declarations need sources in a second list.
 
     The test of a platform is a `kt_jvm_test`, a `kt_android_local_test` or a `kt_native_test`
     whose `associates` are the library of that platform, `<library>_jvm`, `<library>_android` or
@@ -359,8 +381,8 @@ def kt_multiplatform_test(
     when `ios` sets `associates`, which the macro sets; and when the `deps` of `ios` are neither
     a list of labels nor a select(). An `ios_test_rule` without iOS targets is allowed, so a
     wrapper of the macro can always pass it. With iOS targets as the only konan targets, the macro
-    declares no native test, and fails when `native` sets an attribute other than `opts`,
-    `link_opts` and `module_name`, e.g. `data` or `args`, which nothing would take.
+    declares no native test, and fails when `native` sets an attribute other than `link_opts` and
+    `module_name`, e.g. `data` or `args`, which nothing would take.
 
     Args:
       name: the name of the test_suite, and the prefix of the names of the other targets.
@@ -378,26 +400,34 @@ def kt_multiplatform_test(
         every platform. Those of only some platforms are the deps of a group, a platform or an
         alias, e.g. `deps_jvm` for `kotlin-test-junit`.
       plugins: the Kotlin compiler plugins of every platform, a list of kt_compiler_plugin targets.
+      opts: the compiler options of the test of every platform, a list of strings that kotlinc and
+        konanc both take, e.g. `["-opt-in=kotlin.ExperimentalStdlibApi"]`. Those of only some
+        platforms are the opts of a group, a platform or an alias, e.g. `opts_native`, which
+        `<name>_native` and `<name>_ios_lib` get, or `opts_ios`, which `<name>_ios_lib` gets.
+      resources: the resources of the JVM and of the Android test, a list of labels of files, on
+        the classpath of both. Those of one of them are `resources_jvm` or `resources_android`.
       jvm: the other attributes of the kt_jvm_test `<name>_jvm`, e.g. `dict(jvm_flags = [...])`;
-        its srcs, deps and plugins are `srcs_jvm`, `deps_jvm` and `plugins_jvm`.
+        its srcs, deps, plugins, opts and resources are `srcs_jvm`, `deps_jvm`, `plugins_jvm`,
+        `opts_jvm` and `resources_jvm`.
       android: the other attributes of the kt_android_local_test `<name>_android`, e.g.
         `dict(manifest = "AndroidManifest.xml")`.
       native: the other attributes of the kt_native_test `<name>_native`, e.g.
-        `dict(opts = ["-opt-in=kotlin.ExperimentalStdlibApi"])`, for each of its konan targets.
-        Those of the compilation and of the link, `opts`, `link_opts` and `module_name`, are also
-        attributes of `<name>_ios_lib`; the others, e.g. `data` or `args`, are of the native test
-        alone, and an error when `platforms` lists no konan target other than those of iOS.
+        `dict(data = ["fixtures/greeting.txt"])`, for each of its konan targets. Those of the
+        link, `link_opts` and `module_name`, are also attributes of `<name>_ios_lib`; the others,
+        e.g. `data` or `args`, are of the native test alone, and an error when `platforms` lists
+        no konan target other than those of iOS.
       ios: the other attributes of the test `<name>_ios`, those of `ios_test_rule`, e.g.
         `dict(minimum_os_version = "15.0", runner = ...)`. `minimum_os_version` is required with
-        iOS targets. Its `deps` are the other libraries that the test bundle links, after
-        `<name>_ios_lib`: targets with a `CcInfo`, e.g. an `objc_library` or a `swift_library`, a
-        list of labels that may be or end with a select(); the deps of the Kotlin tests are
-        `deps_ios`. The macro sets `collect_code_coverage` to False unless `ios` sets it:
-        Kotlin/Native code is not instrumented, and the runner of rules_apple fails a test of
-        `bazel coverage` whose process wrote no profile. A test with `deps` to cover sets it to
-        True, in a build with `--experimental_use_llvm_covmap`: without that flag, a coverage
-        build compiles the Objective-C sources of any target for the gcov format, whose runtime
-        a test bundle does not link.
+        iOS targets. Its `resources` are the files of the test bundle, an attribute of the rule
+        and no list of the macro. Its `deps` are the other libraries that the test bundle links,
+        after `<name>_ios_lib`: targets with a `CcInfo`, e.g. an `objc_library` or a
+        `swift_library`, a list of labels that may be or end with a select(); the deps of the
+        Kotlin tests are `deps_ios`. The macro sets `collect_code_coverage` to False unless `ios`
+        sets it: Kotlin/Native code is not instrumented, and the runner of rules_apple fails a
+        test of `bazel coverage` whose process wrote no profile. A test with `deps` to cover sets
+        it to True, in a build with `--experimental_use_llvm_covmap`: without that flag, a
+        coverage build compiles the Objective-C sources of any target for the gcov format, whose
+        runtime a test bundle does not link.
       ios_test_rule: the rule that bundles and runs the tests of the iOS targets: the
         `ios_unit_test` of rules_apple, loaded from `@rules_apple//apple:ios.bzl`, or a macro that
         takes its `name`, `deps`, `minimum_os_version`, `collect_code_coverage` and the attributes
@@ -407,15 +437,16 @@ def kt_multiplatform_test(
         fragments are private.
       tags: the tags of the targets.
       **kwargs: the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`:
-        `<attr>` is `srcs`, `deps` or `plugins`. Each is a list of labels; the deps and plugins of
-        `jvm` and `android` may also be or end with a select(). The other keyword arguments are
-        attributes of every test, e.g. `size`, `timeout`, `env` or `target_compatible_with`;
-        `shard_count` is not one of the iOS test.
+        `<attr>` is `srcs`, `deps`, `plugins`, `opts` or `resources`. Each is a list of labels, or
+        of strings for `opts`; the deps, plugins, opts and resources of `jvm` and `android` may
+        also be or end with a select(). The other keyword arguments are attributes of every test,
+        e.g. `size`, `timeout`, `env` or `target_compatible_with`; `shard_count` is not one of the
+        iOS test.
     """
     normalize, label_of = label_formatter()
     declaration = parse_declaration(
         platforms,
-        {"deps": deps, "plugins": plugins, "srcs": srcs},
+        {"deps": deps, "opts": opts, "plugins": plugins, "resources": resources, "srcs": srcs},
         {"android": android, "ios": ios, "jvm": jvm, "native": native},
         kwargs,
         aliases = aliases,
@@ -442,7 +473,7 @@ def kt_multiplatform_test(
     tests = []
 
     def _platform_attrs(node, platform):
-        lists = {attr: platform_list(declaration, attr, platform) for attr in _CONCATENATED_ATTRS}
+        lists = {rule_attr: platform_list(declaration, attr, platform) for attr, rule_attr in _JVM_LISTS.items()}
         return dict(declaration.settings[node], **lists)
 
     declare_fragments(name, derived, tags = tags, testonly = True, visibility = ["//visibility:private"])
@@ -469,7 +500,7 @@ def kt_multiplatform_test(
 
     def _native_lists(target):
         return dict(
-            {attr: platform_list(declaration, attr, target) for attr in _CONCATENATED_ATTRS},
+            {rule_attr: platform_list(declaration, attr, target) for attr, rule_attr in _NATIVE_LISTS.items()},
             kmp_fragments = leaf_fragments(name, derived, target),
             srcs = derived.leaf_srcs[target],
         )

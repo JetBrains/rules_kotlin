@@ -72,7 +72,10 @@ _TestAttrsInfo = provider(
         "deps": "list of string: the labels of its deps.",
         "jvm_flags": "list of string: its jvm_flags, those of a JVM test.",
         "kmp_fragments": "list of string: the labels of its kmp_fragments.",
+        "kmp_opts": "list of string: its kmp_opts, those of a JVM test.",
         "minimum_os_version": "string: its minimum_os_version, that of an iOS test.",
+        "opts": "list of string: its opts, those of a native test.",
+        "resources": "list of string: the labels of its resources, those of a JVM test.",
         "runtime_deps": "list of string: the labels of its runtime_deps, those of a JVM test.",
         "size": "string: its size.",
         "tags": "list of string: its tags.",
@@ -88,7 +91,12 @@ def _test_attrs_aspect_impl(_target, ctx):
         deps = _labels(getattr(attr, "deps", [])),
         jvm_flags = getattr(attr, "jvm_flags", []),
         kmp_fragments = _labels(getattr(attr, "kmp_fragments", [])),
+        kmp_opts = getattr(attr, "kmp_opts", []),
         minimum_os_version = getattr(attr, "minimum_os_version", ""),
+        opts = getattr(attr, "opts", []),
+
+        # The resources of an iOS test are those of its rule, which the fake one does not have.
+        resources = _labels(getattr(attr, "resources", [])),
         runtime_deps = _labels(getattr(attr, "runtime_deps", [])),
         size = getattr(attr, "size", ""),
         tags = attr.tags,
@@ -175,6 +183,13 @@ def _jvm_test_impl(ctx):
     asserts.equals(env, ctx.attr.test_size, info.size)
     asserts.equals(env, ["manual"], info.tags)
 
+    # The options of the qualifiers covering the platform are those of its compilation, in their
+    # order, and their resources are those of the test.
+    asserts.equals(env, ctx.attr.kmp_opts, info.kmp_opts)
+    passthrough = _values(argv, "--kotlin_passthrough_flags")
+    asserts.equals(env, ctx.attr.kmp_opts, [value for value in passthrough if value in ctx.attr.kmp_opts])
+    asserts.equals(env, [_label(resource) for resource in ctx.attr.resources], info.resources)
+
     # Without a test class of its own, the test runs the suite over its own jar, which the system
     # property names by its path from the root of the repository.
     jar = target[JavaInfo].runtime_output_jars[0]
@@ -198,7 +213,10 @@ def _native_test_impl(ctx):
     tool = tool_arguments(compile.argv)
     _assert_fragments(env, tool, ctx.attr)
     asserts.equals(env, ctx.attr.srcs, [_basename(path) for path in launcher_values(compile.argv, "--source")])
-    asserts.true(env, _OPT_IN in tool, str(tool))
+
+    # The options of the qualifiers covering the konan target are those of its compilation, in
+    # their order.
+    asserts.equals(env, ctx.attr.opts, [argument for argument in tool if argument in ctx.attr.opts])
 
     # The native library is the friend, by the path of its -l argument, and a dep of the link.
     friend = [path for path in libraries(tool) if _basename(path) == ctx.attr.friend_klib]
@@ -214,6 +232,7 @@ def _native_test_impl(ctx):
     info = target[_TestAttrsInfo]
     asserts.equals(env, [_label(ctx.attr.associate)], info.associates)
     asserts.equals(env, [_label(fragment) for fragment in ctx.attr.kmp_fragments], info.kmp_fragments)
+    asserts.equals(env, ctx.attr.opts, info.opts)
     asserts.equals(env, ctx.attr.test_size, info.size)
     asserts.equals(env, ["manual"], info.tags)
 
@@ -232,6 +251,13 @@ def _ios_test_impl(ctx):
     asserts.equals(env, ctx.attr.minimum_os_version, info.minimum_os_version)
     asserts.equals(env, ctx.attr.test_size, info.size)
     asserts.equals(env, ["manual"], info.tags)
+
+    return analysistest.end(env)
+
+def _opts_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    asserts.equals(env, ctx.attr.opts, analysistest.target_under_test(env)[_TestAttrsInfo].opts)
 
     return analysistest.end(env)
 
@@ -265,12 +291,15 @@ _JVM_ATTRS = dict(_FRAGMENT_FLAGS_ATTRS, **{
     "deps": attr.string_list(doc = "the names of the expected deps, in the package, in order"),
     "friend_jar": attr.string(doc = "the basename of the jar of the associate the compilation gets as friend"),
     "jvm_flags": attr.string_list(doc = "the expected jvm_flags, without the one of the suite"),
+    "kmp_opts": attr.string_list(doc = "the expected kmp_opts, in order"),
+    "resources": attr.string_list(doc = "the names of the expected resources, in the package, in order"),
     "runtime_deps": attr.string_list(doc = "the names of the expected runtime_deps, in the package, without the suite"),
     "suite": attr.bool(doc = "whether the test runs the suite"),
     "test_class": attr.string(doc = "the expected test_class"),
 })
 _NATIVE_ATTRS = dict(_FRAGMENT_FLAGS_ATTRS, **{
     "friend_klib": attr.string(doc = "the basename of the klib of the associate"),
+    "opts": attr.string_list(doc = "the expected opts, in order"),
     "produce": attr.string(doc = "what the link produces", default = "program"),
     "srcs": attr.string_list(doc = "the basenames of the expected sources, in order"),
 })
@@ -292,6 +321,12 @@ _IOS_SIMULATOR = with_fake_cc_toolchain(for_target("ios_simulator_arm64"))
 native_ios_simulator_arm64_test = analysistest.make(
     _native_test_impl,
     attrs = _NATIVE_ATTRS,
+    config_settings = _IOS_SIMULATOR,
+    extra_target_under_test_aspects = [_test_attrs_aspect],
+)
+opts_ios_simulator_arm64_test = analysistest.make(
+    _opts_test_impl,
+    attrs = {"opts": attr.string_list(doc = "the expected opts, in order")},
     config_settings = _IOS_SIMULATOR,
     extra_target_under_test_aspects = [_test_attrs_aspect],
 )
@@ -505,12 +540,12 @@ def _ios_tests_error_test(ctx):
 
     # Without a konan target other than those of iOS, the macro declares no native test: an
     # attribute of `native` that the library of the iOS tests does not take would go nowhere.
-    library_attrs = dict(link_opts = ["-opt"], module_name = "tests", opts = ["-opt-in=kotlin.ExperimentalStdlibApi"])
+    library_attrs = dict(link_opts = ["-opt"], module_name = "tests")
     native_test_attrs = dict(args = ["--ktest_logger=SIMPLE"], data = [":data"])
     asserts.equals(
         env,
         "native sets args and data, attributes of the native test, but platforms lists no konan target other than " +
-        "those of iOS, whose tests take only the link_opts, module_name and opts of native: remove args and data from " +
+        "those of iOS, whose tests take only the link_opts and module_name of native: remove args and data from " +
         "native, or add a konan target that has a native test, e.g. macos_arm64; the attributes of the iOS test are " +
         "those of ios",
         _ios_tests_error(simulator, version, native = dict(library_attrs, **native_test_attrs)),
@@ -518,14 +553,14 @@ def _ios_tests_error_test(ctx):
     asserts.equals(
         env,
         "native sets target_compatible_with, an attribute of the native test, but platforms lists no konan target other " +
-        "than those of iOS, whose tests take only the link_opts, module_name and opts of native: remove " +
+        "than those of iOS, whose tests take only the link_opts and module_name of native: remove " +
         "target_compatible_with from native, or add a konan target that has a native test, e.g. macos_arm64; the " +
         "attributes of the iOS test are those of ios",
         _ios_tests_error(["ios_arm64", "ios_simulator_arm64"], version, native = dict(target_compatible_with = [":constraint"])),
     )
 
-    # The attributes of the compilation and of the link are those of the library of the iOS tests
-    # too, and with another konan target the native test takes the others.
+    # The attributes of the link are those of the library of the iOS tests too, and with another
+    # konan target the native test takes the others.
     asserts.equals(env, None, _ios_tests_error(simulator, version, native = library_attrs))
     for platforms in [simulator + ["linux_x64"], ["macos_arm64", "ios_arm64"]]:
         asserts.equals(env, None, _ios_tests_error(platforms, version, native = dict(library_attrs, **native_test_attrs)))
@@ -546,7 +581,7 @@ def _ios_tests_error_test(ctx):
     asserts.equals(
         env,
         "native sets data, an attribute of the native test, but platforms lists no konan target other than those of " +
-        "iOS, whose tests take only the link_opts, module_name and opts of native: remove data from native, or add a " +
+        "iOS, whose tests take only the link_opts and module_name of native: remove data from native, or add a " +
         "konan target that has a native test, e.g. macos_arm64; the attributes of the iOS test are those of ios",
         _tests_error(
             simulator,
@@ -632,9 +667,10 @@ def test_macro_test_suite(name):
     )
 
     # The JVM and the Linux target compile the test sources of an alias; the konan targets those of
-    # native, and the iOS simulator has no test source of its own. The arguments of the native test
-    # are no attribute of the library of the iOS tests, which the opt-in is. The test bundle links
-    # the deps of `ios` too.
+    # native, and the iOS simulator has no test source of its own. Each test compiles with the
+    # options of the qualifiers covering its platform, and the JVM test has the resources. The
+    # arguments of the native test are no attribute of the library of the iOS tests. The test
+    # bundle links the deps of `ios` too.
     kt_multiplatform_test(
         name = "mpp_test",
         size = "small",
@@ -654,15 +690,19 @@ def test_macro_test_suite(name):
             "ios_simulator_arm64",
         ],
         srcs = ["testdata/test/GreetingTest.kt"],
+        opts = ["-Xcommon"],
+        resources = ["testdata/Greeting.kt"],
         deps_jvm = [":tm_junit"],
         jvm = dict(
             jvm_flags = ["-Xmx1g"],
             runtime_deps = [":tm_runtime"],
         ),
-        native = dict(
-            args = ["--ktest_logger=SIMPLE"],
-            opts = [_OPT_IN],
-        ),
+        native = dict(args = ["--ktest_logger=SIMPLE"]),
+        opts_ios = ["-Xios"],
+        opts_jvm = ["-Xjvm"],
+        opts_jvm_linux = ["-Xjvm-linux"],
+        opts_native = [_OPT_IN],
+        resources_jvm = ["testdata/Standalone.kt"],
         srcs_jvm = ["testdata/test/Expected.jvm.kt"],
         srcs_jvm_linux = ["testdata/test/JvmLinuxTest.kt"],
         srcs_native = ["testdata/test/Expected.native.kt"],
@@ -672,7 +712,8 @@ def test_macro_test_suite(name):
     # The tests of the iOS targets alone: the macro declares no native test, and the iOS test has
     # the constraints of the macro and of `ios` after its own, and collects coverage, as `ios` asks.
     # The library of the iOS tests, which builds for another platform, has none of the constraints,
-    # and has the options of `native`. The deps of `ios` are a select.
+    # and has the link options of `native` and the options of the iOS target it builds for. The
+    # deps of `ios` are a select.
     kt_multiplatform_test(
         name = "mpp_ios_test",
         srcs = ["testdata/test/GreetingTest.kt"],
@@ -684,10 +725,9 @@ def test_macro_test_suite(name):
         ),
         ios_test_rule = ios_test_rule,
         library = ":mpp",
-        native = dict(
-            link_opts = ["-opt"],
-            opts = [_OPT_IN],
-        ),
+        native = dict(link_opts = ["-opt"]),
+        opts_ios_arm64 = ["-Xdevice"],
+        opts_native = [_OPT_IN],
         platforms = [
             "ios_arm64",
             "ios_simulator_arm64",
@@ -737,7 +777,11 @@ def test_macro_test_suite(name):
         srcs = ["testdata/test/GreetingTest.kt"],
         android = _ANDROID,
         library = ":tm_android",
+        opts = ["-Xcommon"],
+        opts_android = ["-Xandroid"],
         platforms = ["android"],
+        resources = ["testdata/Greeting.kt"],
+        resources_android = ["testdata/Standalone.kt"],
         srcs_android = ["testdata/test/Expected.jvm.kt"],
         tags = ["manual"],
     )
@@ -878,9 +922,18 @@ def test_macro_test_suite(name):
         friend_jar = "mpp_jvm.abi.jar",
         jvm_flags = ["-Xmx1g"],
         kmp_fragments = ["mpp_test_fragment_jvm_linux"],
+        kmp_opts = [
+            "-Xcommon",
+            "-Xjvm-linux",
+            "-Xjvm",
+        ],
         refines = [
             "jvm_linux:common",
             "jvm:jvm_linux",
+        ],
+        resources = [
+            "testdata/Greeting.kt",
+            "testdata/Standalone.kt",
         ],
         runtime_deps = ["tm_runtime"],
         sources = [
@@ -933,7 +986,15 @@ def test_macro_test_suite(name):
         ],
         friend_jar = "tm_android_android.abi.jar",
         kmp_fragments = ["tm_android_test_fragment_common"],
+        kmp_opts = [
+            "-Xcommon",
+            "-Xandroid",
+        ],
         refines = ["android:common"],
+        resources = [
+            "testdata/Greeting.kt",
+            "testdata/Standalone.kt",
+        ],
         sources = [
             "common:GreetingTest.kt",
             "android:Expected.jvm.kt",
@@ -961,6 +1022,11 @@ def test_macro_test_suite(name):
             "mpp_test_fragment_jvm_linux",
             "mpp_test_fragment_native",
         ],
+        opts = [
+            "-Xcommon",
+            _OPT_IN,
+            "-Xjvm-linux",
+        ],
         refines = [
             "jvm_linux:common",
             "native:common",
@@ -984,8 +1050,8 @@ def test_macro_test_suite(name):
     )
 
     # The tests of the iOS simulator link into the library of a test bundle, with the launcher of
-    # the rules as a source of their leaf, the native library as associate and the opt-in of
-    # `native`; the library is no test and has no size.
+    # the rules as a source of their leaf, the native library as associate and the options of
+    # native and of ios; the library is no test and has no size.
     native_ios_simulator_arm64_test(
         name = "test_macro_ios_library_test",
         target_under_test = ":mpp_test_ios_lib",
@@ -997,6 +1063,11 @@ def test_macro_test_suite(name):
         ],
         friend_klib = "mpp_native.klib",
         kmp_fragments = ["mpp_test_fragment_native"],
+        opts = [
+            "-Xcommon",
+            _OPT_IN,
+            "-Xios",
+        ],
         produce = "static",
         refines = [
             "native:common",
@@ -1099,22 +1170,31 @@ def test_macro_test_suite(name):
     )
 
     # The native test has every attribute of `native`. The library of the iOS tests has those of
-    # the compilation and of the link, also without a native test, and not the arguments of a test.
+    # the link, also without a native test, and not the arguments of a test.
     declared_test(
         name = "test_macro_native_attrs_test",
         actual = [
             "%s: %s" % (target, ", ".join([
                 "%s = %s" % (attr, " ".join(native.existing_rule(target)[attr]))
-                for attr in ["args", "link_opts", "opts"]
+                for attr in ["args", "link_opts"]
                 if native.existing_rule(target).get(attr)
             ]))
             for target in ["mpp_test_native", "mpp_test_ios_lib", "mpp_ios_test_ios_lib"]
         ],
         expected = [
-            "mpp_test_native: args = --ktest_logger=SIMPLE, opts = " + _OPT_IN,
-            "mpp_test_ios_lib: opts = " + _OPT_IN,
-            "mpp_ios_test_ios_lib: link_opts = -opt, opts = " + _OPT_IN,
+            "mpp_test_native: args = --ktest_logger=SIMPLE",
+            "mpp_test_ios_lib: ",
+            "mpp_ios_test_ios_lib: link_opts = -opt",
         ],
+    )
+
+    # Without a native test, the library of the iOS tests still has the options of native, and
+    # not those of the iOS target it does not build for.
+    opts_ios_simulator_arm64_test(
+        name = "test_macro_ios_only_library_opts_test",
+        target_under_test = ":mpp_ios_test_ios_lib",
+        opts = [_OPT_IN],
+        target_compatible_with = not_on_windows(),
     )
 
     # The library of the iOS tests is compatible with the listed iOS targets alone, and the native
@@ -1200,6 +1280,7 @@ leaf linux_arm64
             ":test_macro_fragments_graph_test",
             ":test_macro_helpers",
             ":test_macro_ios_library_test",
+            ":test_macro_ios_only_library_opts_test",
             ":test_macro_ios_test",
             ":test_macro_ios_test_rule_test",
             ":test_macro_jvm_env_test",

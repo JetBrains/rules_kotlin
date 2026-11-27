@@ -29,8 +29,10 @@ _AttrsInfo = provider(
     fields = {
         "deps": "list of string: the labels of its deps.",
         "exports": "list of string: the labels of its exports.",
+        "kmp_opts": "list of string: its kmp_opts, those of a JVM library; none for a native one.",
         "opts": "list of string: its opts, those of a native library; none for a JVM one.",
         "plugins": "list of string: the labels of its plugins.",
+        "resources": "list of string: the labels of its resources, those of a JVM library; none for a native one.",
     },
 )
 
@@ -38,8 +40,10 @@ def _attrs_aspect_impl(_target, ctx):
     return [_AttrsInfo(
         deps = [str(dep.label) for dep in ctx.rule.attr.deps],
         exports = [str(export.label) for export in ctx.rule.attr.exports],
+        kmp_opts = getattr(ctx.rule.attr, "kmp_opts", []),
         opts = getattr(ctx.rule.attr, "opts", []),
         plugins = [str(plugin.label) for plugin in ctx.rule.attr.plugins],
+        resources = [str(resource.label) for resource in getattr(ctx.rule.attr, "resources", [])],
     )]
 
 _attrs_aspect = aspect(implementation = _attrs_aspect_impl)
@@ -56,14 +60,18 @@ def _attrs_test_impl(ctx):
     asserts.equals(env, [_label(export) for export in ctx.attr.exports], info.exports)
     asserts.equals(env, [_label(plugin) for plugin in ctx.attr.plugins], info.plugins)
     asserts.equals(env, ctx.attr.opts, info.opts)
+    asserts.equals(env, ctx.attr.kmp_opts, info.kmp_opts)
+    asserts.equals(env, [_label(resource) for resource in ctx.attr.resources], info.resources)
 
     return analysistest.end(env)
 
 _ATTRS_ATTRS = {
     "deps": attr.string_list(doc = "the names of the expected deps in the package, in order"),
     "exports": attr.string_list(doc = "the names of the expected exports in the package, in order"),
+    "kmp_opts": attr.string_list(doc = "the expected kmp_opts, in order"),
     "opts": attr.string_list(doc = "the expected opts, in order"),
     "plugins": attr.string_list(doc = "the names of the expected plugins in the package, in order"),
+    "resources": attr.string_list(doc = "the names of the expected resources in the package, in order"),
 }
 
 attrs_jvm_test = analysistest.make(
@@ -187,7 +195,8 @@ def multiplatform_common_test_suite(name):
 
     # The deps of jvm are a select(), which the common deps come before all the same; linux_arm64
     # gets the lists of linux, macos_arm64 those of apple and macos, and ios_simulator_arm64 those of
-    # apple, ios and its own. The opts of native are those of every konan target.
+    # apple, ios and its own. The opts are kept as written, with the flag that two lists give, and
+    # the JVM library alone has resources.
     kt_multiplatform_library(
         name = "mc_attrs",
         platforms = [
@@ -199,8 +208,9 @@ def multiplatform_common_test_suite(name):
         srcs = ["testdata/Platform.kt"],
         deps = [":mc_common_dep"],
         exports = [":mc_common_export"],
+        opts = [_OPT_IN],
         plugins = [":mc_common_plugin"],
-        native = dict(opts = [_OPT_IN]),
+        resources = ["testdata/Greeting.kt"],
         deps_apple = [":mc_apple_dep"],
         deps_ios = [":mc_ios_dep"],
         deps_jvm = select({"//conditions:default": [":mc_jvm_dep"]}),
@@ -210,10 +220,22 @@ def multiplatform_common_test_suite(name):
         exports_jvm = [":mc_jvm_export"],
         exports_linux = [":mc_linux_export"],
         exports_macos = [":mc_macos_export"],
+        opts_apple = ["-Xapple"],
+        opts_ios_simulator_arm64 = [
+            "-Xsimulator",
+            _OPT_IN,
+        ],
+        opts_jvm = ["-Xjvm"] + select({"//conditions:default": ["-Xselected"]}),
+        opts_linux_arm64 = ["-Xlinux-arm64"],
+        opts_native = [
+            "-opt-in",
+            "kotlinx.cinterop.ExperimentalForeignApi",
+        ],
         plugins_apple = [":mc_apple_plugin"],
         plugins_jvm = [":mc_jvm_plugin"],
         plugins_linux_arm64 = [":mc_linux_plugin"],
         plugins_native = [":mc_native_plugin"],
+        resources_jvm = ["testdata/Standalone.kt"],
         srcs_jvm = ["testdata/Platform.jvm.kt"],
         srcs_linux = ["testdata/Platform.linux.kt"],
         tags = ["manual"],
@@ -258,7 +280,16 @@ def multiplatform_common_test_suite(name):
             ":mc_jvm_apple_dep",
         ],
         exports_jvm_apple = [":mc_jvm_apple_export"],
+        opts_jvm_apple = [
+            "-Xjvm-apple",
+            "-progressive",
+        ],
+        opts_native = [
+            "-Xnative",
+            "-progressive",
+        ],
         plugins_jvm_apple = [":mc_jvm_apple_plugin"],
+        resources_jvm_apple = ["testdata/Greeting.kt"],
         tags = ["manual"],
     )
 
@@ -266,7 +297,12 @@ def multiplatform_common_test_suite(name):
         name = "multiplatform_common_alias_jvm_test",
         target_under_test = ":mc_alias_jvm",
         exports = ["mc_jvm_apple_export_jvm"],
+        kmp_opts = [
+            "-Xjvm-apple",
+            "-progressive",
+        ],
         plugins = ["mc_jvm_apple_plugin"],
+        resources = ["testdata/Greeting.kt"],
         deps = [
             "mc_common_dep_jvm",
             "mc_jvm_apple_dep_jvm",
@@ -277,6 +313,12 @@ def multiplatform_common_test_suite(name):
         name = "multiplatform_common_alias_native_mac_test",
         target_under_test = ":mc_alias_native",
         exports = ["mc_jvm_apple_export_native_macos_arm64"],
+        opts = [
+            "-Xnative",
+            "-progressive",
+            "-Xjvm-apple",
+            "-progressive",
+        ],
         plugins = ["mc_jvm_apple_plugin"],
         target_compatible_with = not_on_windows(),
         deps = [
@@ -291,6 +333,10 @@ def multiplatform_common_test_suite(name):
     attrs_linux_arm64_test(
         name = "multiplatform_common_alias_native_linux_test",
         target_under_test = ":mc_alias_native",
+        opts = [
+            "-Xnative",
+            "-progressive",
+        ],
         target_compatible_with = not_on_windows(),
         deps = [
             "mc_common_dep_native_linux_arm64",
@@ -306,9 +352,18 @@ def multiplatform_common_test_suite(name):
             "mc_common_export_jvm",
             "mc_jvm_export",
         ],
+        kmp_opts = [
+            _OPT_IN,
+            "-Xjvm",
+            "-Xselected",
+        ],
         plugins = [
             "mc_common_plugin",
             "mc_jvm_plugin",
+        ],
+        resources = [
+            "testdata/Greeting.kt",
+            "testdata/Standalone.kt",
         ],
         deps = [
             "mc_common_dep_jvm",
@@ -322,7 +377,12 @@ def multiplatform_common_test_suite(name):
             "mc_common_export_native_linux_arm64",
             "mc_linux_export",
         ],
-        opts = [_OPT_IN],
+        opts = [
+            _OPT_IN,
+            "-opt-in",
+            "kotlinx.cinterop.ExperimentalForeignApi",
+            "-Xlinux-arm64",
+        ],
         plugins = [
             "mc_common_plugin",
             "mc_native_plugin",
@@ -342,7 +402,12 @@ def multiplatform_common_test_suite(name):
             "mc_common_export_native_macos_arm64",
             "mc_macos_export",
         ],
-        opts = [_OPT_IN],
+        opts = [
+            _OPT_IN,
+            "-opt-in",
+            "kotlinx.cinterop.ExperimentalForeignApi",
+            "-Xapple",
+        ],
         plugins = [
             "mc_common_plugin",
             "mc_native_plugin",
@@ -362,7 +427,14 @@ def multiplatform_common_test_suite(name):
             "mc_common_export_native_ios_simulator_arm64",
             "mc_ios_simulator_export",
         ],
-        opts = [_OPT_IN],
+        opts = [
+            _OPT_IN,
+            "-opt-in",
+            "kotlinx.cinterop.ExperimentalForeignApi",
+            "-Xapple",
+            "-Xsimulator",
+            _OPT_IN,
+        ],
         plugins = [
             "mc_common_plugin",
             "mc_native_plugin",

@@ -735,6 +735,14 @@ def _run_kt_builder_action(
     # Unwrap kotlinc_options/javac_options options or default to the ones being provided by the toolchain
     args.add_all("--kotlin_passthrough_flags", kotlinc_options_to_flags(kotlinc_options))
 
+    # The worker reads an argument that starts with `--` as one of its own flags, not as a value of the flag before it.
+    kmp_opts = getattr(ctx.attr, "kmp_opts", [])
+    for opt in kmp_opts:
+        if opt.startswith("--"):
+            fail(("%s: kmp_opts has the option '%s', which the Kotlin compiler worker would read as a flag of its own: " +
+                  "an option of kotlinc starts with a single '-', so change it in the opts of the macro") % (ctx.label, opt))
+    args.add_all("--kotlin_passthrough_flags", kmp_opts)
+
     # The K2 fragments of a kt_multiplatform_library, which the worker passes to the compiler with the flags above.
     if fragments:
         fragments.add_args(args, flag_prefix = "--kotlin_passthrough_flags")

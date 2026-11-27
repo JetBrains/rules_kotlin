@@ -442,9 +442,9 @@ in one compilation, as the K2 fragments of a multiplatform module (`-Xmulti-plat
 `expect` declarations of the shared code and the `actual` ones of the platform are in one module,
 and an alias that selects the library of its consumer. It is declared along the default hierarchy
 of Kotlin Multiplatform, as a module of the Kotlin Toolchain is: `platforms` lists the platforms of
-the module, the `srcs`, `deps`, `exports` and `plugins` of the macro are those of every platform,
-and a group or a platform of the hierarchy has lists of its own, e.g. `srcs_ios`, as in
-`examples/kmp_app`:
+the module, the `srcs`, `deps`, `exports`, `plugins`, `opts` and `resources` of the macro are those
+of every platform, and a group or a platform of the hierarchy has lists of its own, e.g. `srcs_ios`,
+as in `examples/kmp_app`:
 
 ```starlark
 load("@rules_kotlin//kotlin:kmp.bzl", "kt_multiplatform_library")
@@ -518,14 +518,15 @@ and `android`, `non_android` is below `common` and above `jvm`, `native`, `apple
 iOS targets.
 
 The lists of a group, a platform or an alias are `<attr>_<qualifier>`: `<attr>` is `srcs`, `deps`,
-`exports` or `plugins`, and `<qualifier>` the name of a group or a platform below `common`, or of an
-alias, e.g. `srcs_native`, `deps_apple`, `plugins_ios`, `exports_linux`, `srcs_ios_arm64`, `deps_jvm`
-or `srcs_non_android`. The `srcs`, `deps`, `exports` and `plugins` of the macro are the lists of
-`common`. Each is a plain list of labels, and an empty one is the same as none, so a wrapper macro
-can pass a `glob()` for every group. The `deps`, `exports` and `plugins` of `jvm` and `android`,
-whose libraries build a single platform, may also be, or end with, a `select()`. Each platform
-receives, per attribute, the lists of the groups and aliases above it and its own, from `common`
-down to itself:
+`exports`, `plugins`, `opts` or `resources`, and `<qualifier>` the name of a group or a platform
+below `common`, or of an alias, e.g. `srcs_native`, `deps_apple`, `plugins_ios`, `exports_linux`,
+`srcs_ios_arm64`, `deps_jvm`, `opts_native`, `resources_jvm` or `srcs_non_android`. The `srcs`,
+`deps`, `exports`, `plugins`, `opts` and `resources` of the macro are the lists of `common`. Each is
+a plain list of labels, or of strings for `opts`, and an empty one is the same as none, so a wrapper
+macro can pass a `glob()` for every group. The `deps`, `exports`, `plugins`, `opts` and `resources`
+of `jvm` and `android`, whose libraries build a single platform, may also be, or end with, a
+`select()`. Each platform receives, per attribute, the lists of the groups and aliases above it and
+its own, from `common` down to itself:
 
 | Platform    | `deps` of its library                                         |
 |-------------|---------------------------------------------------------------|
@@ -552,23 +553,49 @@ fails the native library, which takes klibs only. When the JVM compiles no sourc
 runs as a separate action instead: see
 [KSP for a multiplatform library](#ksp-for-a-multiplatform-library).
 
-`jvm`, `android` and `native` are dicts of the other attributes of `<name>_jvm`, `<name>_android` and
-`<name>_native`, e.g. `resources`, `manifest`, `custom_package`, `opts` or `module_name`: the macro
-sets their `srcs`, `deps`, `exports`, `plugins` and `kmp_fragments` itself. `native` applies to every
-konan target of the library, and a value that differs per target is a `select()`, on
-`@rules_kotlin//kotlin/native/platforms:is_<konan target>` or on `@platforms` constraints:
+`opts` are compiler options, as the `freeCompilerArgs` of Gradle and of the Kotlin Toolchain: strings
+that the compiler of each platform gets as they are written, kotlinc for `jvm` and `android` and
+konanc for each konan target.
 
 ```starlark
-native = dict(opts = select({
-    "@rules_kotlin//kotlin/native/platforms:is_linux_arm64": ["-opt-in=kotlin.ExperimentalStdlibApi"],
-    "//conditions:default": [],
-})),
+opts = ["-opt-in=kotlin.ExperimentalStdlibApi"],
+opts_native = ["-opt-in=kotlinx.cinterop.ExperimentalForeignApi"],
+opts_linux_arm64 = ["-opt-in=kotlin.experimental.ExperimentalNativeApi"],
 ```
 
+- A platform receives them as it receives `deps`, but nothing is removed and nothing is an error:
+  a flag and its value may be two options, so a list may repeat one (`"-opt-in", "a.A", "-opt-in",
+  "b.B"`), and an option of a more specific list comes last, where the compiler lets it win. Above,
+  `linux_arm64` compiles with the three lists, in this order, and `jvm` with the first one.
+- On the JVM and Android they are the `kmp_opts` of `<name>_jvm` and `<name>_android`, an attribute
+  the macro sets: they follow the options of the toolchain, or those of `kotlinc_opts`, a
+  `kt_kotlinc_options` target that `jvm` or `android` may name and that replaces the options of the
+  toolchain. An option that starts with `--` fails the analysis of the library, as the worker of
+  the Kotlin compiler would read it as a flag of its own.
+- The macro does not check an option. One that only kotlinc or only konanc takes, e.g. `-Xjvm-default`
+  or `-Xbinary`, belongs to `opts_jvm`, `opts_android` or `opts_native` rather than to `opts`, where
+  the other compiler fails on it or warns.
+
+`resources` are the resources of the JVM and of the Android library, as Gradle's
+`commonMain/resources`: `<name>_jvm` gets `resources + resources_jvm`, `<name>_android` gets
+`resources + resources_android`, and both get those of an alias that covers them. Kotlin/Native has
+no resources: a konan target that a list also covers gets none of it, and the resources of a
+qualifier that covers neither `jvm` nor `android`, e.g. `resources_ios`, are an error. A library has
+one `resource_strip_prefix` for all its resources, the one of `jvm` or `android`; without it, the
+rule strips the conventional prefixes, e.g. `src/main/resources`. An Android library that receives
+resources compiles sources, as a `kt_android_library` without any builds no jar to hold them.
+
+`jvm`, `android` and `native` are dicts of the other attributes of `<name>_jvm`, `<name>_android` and
+`<name>_native`, e.g. `resource_strip_prefix`, `manifest`, `custom_package` or `module_name`: the
+macro sets their `srcs`, `deps`, `exports`, `plugins`, `resources`, `opts` or `kmp_opts`, and
+`kmp_fragments` itself. `native` applies to every konan target of the library, and a value that
+differs per target is a `select()`, on `@rules_kotlin//kotlin/native/platforms:is_<konan target>` or
+on `@platforms` constraints.
+
 A `target_compatible_with` in `native`, or passed to the macro, narrows the compatibility of the
-native library with its konan targets rather than replacing it. The macro takes no `runtime_deps`,
-`data` or `opts` itself: they go in the dict of the library that has them. Its other keyword
-arguments, e.g. `features`, go to every target it declares.
+native library with its konan targets rather than replacing it. The macro takes no `runtime_deps`
+or `data` itself: they go in the dict of the library that has them. Its other keyword arguments,
+e.g. `features`, go to every target it declares.
 
 The declaration maps that of a module of the Kotlin Toolchain:
 
@@ -578,10 +605,12 @@ The declaration maps that of a module of the Kotlin Toolchain:
 | `src/`, `dependencies:`                       | `srcs`, `deps`, `exports`, `plugins`                 |
 | A dependency that is `exported`               | A label in `exports`                                 |
 | `src@ios/`, `dependencies@ios:`               | `srcs_ios`, `deps_ios`, `exports_ios`, `plugins_ios` |
-| `settings@android:`                           | `android = dict(...)`, likewise `jvm` and `native`   |
+| `settings: kotlin: freeCompilerArgs`, `settings@ios: kotlin: freeCompilerArgs` | `opts`, `opts_ios`  |
+| `resources/`, `resources@jvm/`                | `resources`, `resources_jvm`, for the JVM and Android libraries |
+| `settings@android:`, for its other settings   | `android = dict(...)`, likewise `jvm` and `native`   |
 | Lists appended from common to specific        | The same, per attribute                              |
 | `aliases:` with `nonAndroid: [jvm, iosArm64]` | `aliases = {"non_android": ["jvm", "ios_arm64"]}`    |
-| `src@nonAndroid/`, `dependencies@nonAndroid:` | `srcs_non_android`, `deps_non_android`, likewise `exports` and `plugins` |
+| `src@nonAndroid/`, `dependencies@nonAndroid:` | `srcs_non_android`, `deps_non_android`, likewise `exports`, `plugins`, `opts` and `resources` |
 | `test/`, `test@ios/`, `test-dependencies:`    | The `srcs`, `srcs_ios` and `deps` of a `kt_multiplatform_test` (see [Tests, binaries and frameworks](#tests-binaries-and-frameworks)) |
 | `settings: kotlin: linkerOptions`             | `link_opts = ["-linker-option", ...]` of the rule that links |
 | `settings: native: entryPoint`                | `link_opts = ["-e", ...]` of `kt_native_binary`      |
@@ -613,20 +642,26 @@ labels as it compares the `srcs` (`a.kt`, `:a.kt` and `//shared:a.kt` are one la
 | Two aliases of the same platforms                   | `aliases: 'jvm_ios' and 'ios_jvm' group the same platforms: declare one of them`                                                                              |
 | An unknown qualifier                                | `srcs_iso: 'iso' is neither a group, a platform nor an alias; the groups are apple, ios, linux, macos, native and the platforms android, ...`                 |
 | `common` as a qualifier                             | `srcs_common: the sources of every platform are the srcs of the macro`                                                                                        |
-| Another attribute with a qualifier                  | `opts_ios: only srcs, deps, exports and plugins take a group or a platform`; `opts_non_android: only srcs, deps, exports and plugins take an alias`           |
+| Another attribute with a qualifier                  | `data_ios: only srcs, deps, exports, plugins, opts and resources take a group or a platform`; `data_non_android: only srcs, deps, exports, plugins, opts and resources take an alias` |
 | Entries of a group none of whose platforms is listed | `srcs_ios lists sources, but platforms lists no ios platform: add ios_arm64 or ios_simulator_arm64, or remove srcs_ios`                                     |
 | Entries of a platform that is not listed            | `deps_linux_x64 lists deps, but platforms does not list linux_x64`                                                                                            |
-| A `select()` where a plain list is required         | `srcs_ios must be a list of labels, not a select: ...`                                                                                                        |
+| A `select()` where a plain list is required         | `srcs_ios must be a list of labels, not a select: ...`; `opts_ios must be a list of options, not a select: ...`                                               |
+| An option that is not a string                      | `the opts of the macro must be a list of options, each a string: 1 is not one`                                                                                |
+| Resources of a qualifier without `jvm` and `android` | `resources_ios lists resources, but ios has no jvm or android platform, and only the JVM and Android libraries take resources: remove resources_ios`; for those of the macro, `but platforms lists no jvm or android platform, ...: add jvm or android to platforms, or remove the resources of the macro` |
+| Resources for an Android library without sources    | `the Android library receives resources, but android compiles no source, and a kt_android_library without sources builds no jar to hold resources: list sources for android, e.g. in srcs_android, or remove it` |
 | A label twice in one list                           | `srcs_ios lists a.kt twice`                                                                                                                                   |
 | A label that a list above already lists             | `deps_ios lists :lib, which deps_apple already lists`, or `which the deps of the macro already list`                                                          |
 | A source in two lists, neither above the other      | `srcs_ios_arm64 and srcs_ios_simulator_arm64 both list a.kt: a source is in one fragment; list it in srcs_ios alone`; without a list of exactly their platforms, `declare an alias of their platforms, e.g. aliases = {"jvm_native": [...]}, and list it in srcs_jvm_native alone` |
 | Settings of a library that is not declared          | `android sets attributes of the Android library, but platforms does not list android`                                                                         |
-| An attribute the macro sets, in a settings dict     | `jvm sets srcs: pass srcs_jvm to the macro`; `native sets kmp_fragments, which the macro derives from the sources`                                            |
+| An attribute the macro sets, in a settings dict     | `jvm sets srcs: pass srcs_jvm to the macro`; `native sets opts: pass opts_native to the macro`; `native sets resources, which only the JVM and Android libraries take: pass resources_jvm or resources_android to the macro`; `native sets kmp_fragments, which the macro derives from the sources: pass srcs_native to the macro` |
+| An attribute the macro sets, as a keyword           | `kmp_opts: the macro derives it from the options; pass opts to the macro`                                                                                     |
 | A dict of attributes for another node               | `ios: only jvm, android and native take a dict of attributes of their library`                                                                                |
 
-The macro cannot read the labels of a `select()` in the `deps`, `exports` or `plugins` of `jvm` or
-`android`, which comes after the lists above it: Bazel reports a label repeated there instead, as
-`Label '<label>' is duplicated in the 'deps' attribute of rule '<name>_jvm'`.
+The macro cannot read the labels of a `select()` in the `deps`, `exports`, `plugins` or `resources`
+of `jvm` or `android`, which comes after the lists above it: Bazel reports a label repeated there
+instead, as `Label '<label>' is duplicated in the 'deps' attribute of rule '<name>_jvm'`. The `opts`
+are not labels and have no such checks: an option may be in a list twice, and in a list and in one
+above it.
 
 ### Fragments
 
@@ -791,8 +826,9 @@ kt_multiplatform_test(
 )
 ```
 
-- **Declaration.** `platforms`, `aliases`, and the `srcs`, `deps` and `plugins` of the macro and of
-  a group, a platform or an alias (`srcs_jvm`, `deps_native`, `srcs_non_android`) are those of
+- **Declaration.** `platforms`, `aliases`, and the `srcs`, `deps`, `plugins`, `opts` and
+  `resources` of the macro and of a group, a platform or an alias (`srcs_jvm`, `deps_native`,
+  `opts_ios`, `srcs_non_android`) are those of
   [`kt_multiplatform_library`](#kt_multiplatform_library), for the test: its platforms may be some
   of those of the library, and its aliases are its own. A test has no `exports`. `jvm`, `android`,
   `native` and `ios` are dicts of the other attributes of the test of that platform, e.g.
@@ -800,6 +836,16 @@ kt_multiplatform_test(
   `tags`, go to every test. The [checks](#checks) are those of the library, with messages that
   start with `kt_multiplatform_test <name>:`; a platform that no list gives test sources fails too,
   with the lists to add them to, and the iOS targets have [checks of their own](#ios-tests).
+- **Options and files.** The `opts` of the qualifiers covering a platform are the compiler options
+  of its test, as for the library: `opts_native` reaches the native test and the library of the
+  iOS tests, and `opts_ios` the latter alone. The `resources` are on the classpath of the JVM and
+  of the Android test, so `resources = ["fixtures/greeting.txt"]` gives the file to both. The
+  other tests have no resources: the native test reads the `data` of `native`, by its path in the
+  runfiles, and the iOS test bundles the `resources` of `ios`, an attribute of `ios_test_rule`. The
+  resources of a qualifier that covers neither `jvm` nor `android` fail with those two places:
+  `resources_ios lists resources, but ios has no jvm or android platform, and only the JVM and
+  Android tests take resources: remove resources_ios; the native test takes its files as data in
+  native, and the iOS test as resources in ios`.
 - **Fragments.** The test sources of a group or an alias are a [fragment](#fragments) of the tests
   of its platforms, named after it, and those of a platform are the leaf of its test: a common test
   calls an `expect` helper that `srcs_jvm` and `srcs_native` implement with `actual`.
@@ -842,7 +888,7 @@ With the name `shared_test`, the macro declares:
 | `shared_test_jvm`                 | `kt_jvm_test`                       | When `platforms` lists `jvm`: the attributes of `jvm`, the test fragments of the JVM and its leaf, with `<library>_jvm` as associate.                                                |
 | `shared_test_android`             | `kt_android_local_test`             | When `platforms` lists `android`: the attributes of `android`, e.g. its `manifest`, the test fragments of Android and its leaf, with `<library>_android` as associate.               |
 | `shared_test_native`              | `kt_native_test`                    | When `platforms` lists konan targets other than those of iOS: for the konan target of the build's platform, its test fragments and its leaf, with `<library>_native` as associate. It is incompatible with the other platforms. |
-| `shared_test_ios_lib`             | `kt_native_xctest_library`          | When `platforms` lists iOS targets: for the iOS target of the test bundle, its test fragments and its leaf, with `<library>_native` as associate, and the `opts`, `link_opts` and `module_name` of `native`. It is incompatible with the other platforms. |
+| `shared_test_ios_lib`             | `kt_native_xctest_library`          | When `platforms` lists iOS targets: for the iOS target of the test bundle, its test fragments and its leaf, with `<library>_native` as associate, the `opts` of the qualifiers covering it, and the `link_opts` and `module_name` of `native`. It is incompatible with the other platforms. |
 | `shared_test_ios`                 | `ios_test_rule`                     | When `platforms` lists iOS targets: the test of the rule the macro is given, with `shared_test_ios_lib` and then the `deps` of `ios` as its `deps`, and the other attributes of `ios`. See [iOS tests](#ios-tests). |
 | `shared_test.fragments`           | `kt_kmp_fragments_graph` (internal) | An executable target that prints the derived test fragments.                                                                                                                         |
 | `shared_test`                     | `test_suite`                        | The tests above.                                                                                                                                                                     |
@@ -889,10 +935,11 @@ kt_multiplatform_test(
 
 The macro links the test fragments of the iOS targets into `shared_test_ios_lib`, with
 `<library>_native` as associate and the lists of the qualifiers covering each target (`srcs_ios`,
-`deps_apple`), and calls `ios_test_rule(name = "shared_test_ios", deps = [":shared_test_ios_lib"] +
-<the deps of ios>, ...)` with the other attributes of `ios` and those of every test. The test is
-one of the `test_suite`. The XCTest case is `KotlinNativeTests_<package>_shared_test_ios_lib`, and
-the test log has the names and the results of the Kotlin tests.
+`deps_apple`, `opts_native`), and calls `ios_test_rule(name = "shared_test_ios", deps =
+[":shared_test_ios_lib"] + <the deps of ios>, ...)` with the other attributes of `ios` and those of
+every test. The test is one of the `test_suite`. The XCTest case is
+`KotlinNativeTests_<package>_shared_test_ios_lib`, and the test log has the names and the results
+of the Kotlin tests.
 
 - **`ios`.** The attributes of `ios_test_rule` other than `name`: `minimum_os_version`, which is
   required, and e.g. `runner`, `env` or `linkopts`. Its `deps` are the other libraries the test
@@ -917,12 +964,12 @@ the test log has the names and the results of the Kotlin tests.
   to link a bundle with an `objc_library`, whatever the test collects: the library disables the
   feature `gcc_coverage_map_format`, or the build sets `--experimental_use_llvm_covmap`, with
   which a test that covers its `deps` sets `collect_code_coverage = True`.
-- **`native`.** Its `opts`, `link_opts` and `module_name` are those of the compilation and the link
-  of `shared_test_ios_lib` too; its other attributes, e.g. `data`, `args` or
-  `target_compatible_with`, are of the `kt_native_test` alone, as the iOS test is no
-  `kt_native_test`. When `platforms` lists no konan target other than those of iOS, the macro
-  declares no native test, and such an attribute is an error instead of being dropped: the
-  attributes of the iOS test are those of `ios`.
+- **`native`.** Its `link_opts` and `module_name` are those of the link of `shared_test_ios_lib`
+  too, which compiles with the `opts` of the qualifiers covering its iOS target; its other
+  attributes, e.g. `data`, `args` or `target_compatible_with`, are of the `kt_native_test` alone,
+  as the iOS test is no `kt_native_test`. When `platforms` lists no konan target other than those
+  of iOS, the macro declares no native test, and such an attribute is an error instead of being
+  dropped: the attributes of the iOS test are those of `ios`.
 - **`ios_test_rule`.** rules_apple's `ios_unit_test`, or a macro that takes its `name`, `deps`,
   `minimum_os_version`, `collect_code_coverage` and the attributes of a test, e.g. one of the
   repository that sets a `runner`. The libraries of the bundle need no such macro: they are the
@@ -938,7 +985,7 @@ The macro fails for the iOS tests when it is called, with the first of:
 | `ios` is not set, or sets no `minimum_os_version`                      | `platforms lists ios_simulator_arm64, whose test needs a deployment target, which the macro has no default for: pass it as ios = dict(minimum_os_version = ...), e.g. "15.0"` |
 | `ios` sets `associates`                                                | `ios sets associates, which the macro sets to the library of the platform`                                                                                           |
 | The `deps` of `ios` are neither a list nor a `select()`                | `the deps of ios must be a list of labels, not a string: they are the other libraries that the test bundle links, e.g. an objc_library; the deps of the Kotlin tests are deps_ios of the macro` |
-| `native` sets an attribute other than `opts`, `link_opts` and `module_name`, and the only konan targets of `platforms` are iOS targets | `native sets data, an attribute of the native test, but platforms lists no konan target other than those of iOS, whose tests take only the link_opts, module_name and opts of native: remove data from native, or add a konan target that has a native test, e.g. macos_arm64; the attributes of the iOS test are those of ios` |
+| `native` sets an attribute other than `link_opts` and `module_name`, and the only konan targets of `platforms` are iOS targets | `native sets data, an attribute of the native test, but platforms lists no konan target other than those of iOS, whose tests take only the link_opts and module_name of native: remove data from native, or add a konan target that has a native test, e.g. macos_arm64; the attributes of the iOS test are those of ios` |
 
 **Platforms and flags.** Each test of the macro picks its platform itself, so `bazel test` needs no
 platform flag:
@@ -1344,10 +1391,16 @@ that library: its dependents compile against its klib.
   build its test needs `--experimental_use_llvm_covmap` or `collect_code_coverage = False`, which
   `kt_multiplatform_test` sets: see [Tests in the iOS simulator](#tests-in-the-ios-simulator).
 - A `kt_multiplatform_test` lists its own deps: it gets the library of each platform and what that
-  library exports, not its other deps. It takes no `resources` or options per group or alias, only
-  the dicts of `jvm`, `android` and `native`, and no KSP of its test sources. Its native test is a
+  library exports, not its other deps. It takes no KSP of its test sources. Its native test is a
   `kt_native_test`, with the limit above: nothing runs it in the iOS simulator (see
   [Tests, binaries and frameworks](#tests-binaries-and-frameworks)).
+- The `opts` of `kt_multiplatform_library` and `kt_multiplatform_test` are plain options, which the
+  macros neither check nor translate between kotlinc and konanc. The typed options of a
+  `kt_kotlinc_options` are not merged along the hierarchy: `kotlinc_opts` stays one label in `jvm` or
+  `android`. Their `resources` are for the JVM and Android alone, with one `resource_strip_prefix`
+  per library or test; the Kotlin/Native rules take no resources, and the files of a native test are
+  its `data`. The other settings of a library, e.g. `module_name`, are not inherited along the
+  hierarchy either: they are in the dict of each library.
 - On Bazel 7 and 8, a tool of an Android local test that is not a `kt_compiler_plugin`, a
   `kt_plugin_cfg` or a `kt_ksp_plugin`, e.g. a `java_plugin` annotation processor or a tool of a
   `genrule` among its deps, gets the Android variants of the aliases in its own deps, and such a

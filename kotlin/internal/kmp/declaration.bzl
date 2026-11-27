@@ -4,10 +4,13 @@ The macro takes the lists of a node of the hierarchy (see hierarchy.bzl) or of a
 qualifiers.bzl) as `<attr>_<qualifier>`, e.g. `srcs_ios`, `deps_ios_arm64` or `deps_non_android`,
 and each platform receives, per attribute, the lists of the qualifiers that cover it, from `common`
 down to itself. A source is in one list, as it is in one fragment (see derive.bzl): the sources of
-platforms that no group gathers are those of an alias. `parse_declaration` checks a call when the
-macro is called, before any select() is resolved, and names what to change. The test macro
-declares a test per platform where the library macro declares a library, and takes no `exports`;
-its iOS targets have a test of their own, with a dict of attributes of its own, `ios`.
+platforms that no group gathers are those of an alias. The `opts` are compiler options, not labels:
+a platform receives them as written, a more specific one last. The `resources` are those of the JVM
+and Android libraries or tests, so a qualifier that covers neither platform has none.
+`parse_declaration` checks a call when the macro is called, before any select() is resolved, and
+names what to change. The test macro declares a test per platform where the library macro declares
+a library, and takes no `exports`; its iOS targets have a test of their own, with a dict of
+attributes of its own, `ios`.
 """
 
 load("//kotlin/internal/native:targets.bzl", "KONAN_TARGETS")
@@ -15,10 +18,17 @@ load(":hierarchy.bzl", "HIERARCHY", "resolve_platforms")
 load(":qualifiers.bzl", "resolve_qualifiers")
 
 # The list attributes of the libraries that a group, a platform or an alias qualifies.
-QUALIFIED_ATTRS = ["srcs", "deps", "exports", "plugins"]
+QUALIFIED_ATTRS = ["srcs", "deps", "exports", "plugins", "opts", "resources"]
 
 # Those of the tests, which export nothing.
-TEST_QUALIFIED_ATTRS = ["srcs", "deps", "plugins"]
+TEST_QUALIFIED_ATTRS = ["srcs", "deps", "plugins", "opts", "resources"]
+
+# Those whose lists are strings, not labels. A flag and its value may be two options, and a flag
+# may be given twice, so their lists are neither normalized nor checked for repeated entries.
+_STRING_ATTRS = ["opts"]
+
+# The nodes whose library or test alone takes an attribute: Kotlin/Native has no resources.
+_ATTR_NODES = {"resources": ["jvm", "android"]}
 
 # The nodes of the hierarchy that have a library or a test, which builds the platforms at or below
 # the node.
@@ -36,16 +46,31 @@ _LIBRARY_NAMES = {
     "native": "native",
 }
 
+# How the messages call several of what the macro declares for each node.
+_KINDS = {
+    "library": "libraries",
+    "test": "tests",
+}
+
+# Where a test takes the files that `resources` are for its JVM and Android tests.
+_TEST_FILES = "; the native test takes its files as data in native, and the iOS test as resources in ios"
+
 # How the messages call the entries of each of QUALIFIED_ATTRS.
 _ENTRIES = {
     "deps": "deps",
     "exports": "exports",
+    "opts": "options",
     "plugins": "plugins",
+    "resources": "resources",
     "srcs": "sources",
 }
 
-# The attribute of the libraries and the tests that the macro derives, besides the qualified ones.
-_DERIVED_ATTR = "kmp_fragments"
+# The attributes of the libraries and the tests that the macro sets, besides the qualified ones,
+# each with the qualified attribute it derives them from.
+_DERIVED_ATTRS = {
+    "kmp_fragments": "srcs",
+    "kmp_opts": "opts",
+}
 
 # The attributes common to every rule, and those common to every test rule, that end with
 # `_<word>`: an alias named after the word, e.g. `with` or `count`, does not make them a list of
@@ -115,6 +140,41 @@ def _untargeted_error(hierarchy, unsupported, node, subject, does, remove):
         return message + "none of them is supported yet, so remove %s" % remove
     return message + "add %s, or remove %s" % (_alternatives(supported), remove)
 
+def _takers(nodes, kind):
+    """How the messages call the libraries or the tests of some nodes: `JVM and Android libraries`."""
+    return "%s %s" % (_enumeration([_LIBRARY_NAMES[node] for node in nodes]), _KINDS[kind])
+
+def _untaken_error(hierarchy, covered, attr, node, subject, verb, kind):
+    """The error of entries for a qualifier none of whose platforms has a library or a test that takes the attribute, or None.
+
+    The platforms of a qualifier are the listed ones it covers, and those of a node that is not
+    targeted are the platforms below it: `resources_ios` has no library that takes resources
+    whatever the platforms list.
+    """
+    takers = [taker for taker in _ATTR_NODES[attr] if taker in hierarchy.lineage]
+    for platform in covered.get(node, hierarchy.members.get(node, [])):
+        if [taker for taker in takers if taker in hierarchy.lineage[platform]]:
+            return None
+    if node == hierarchy.root:
+        lacks = "platforms lists no %s platform"
+    elif node in hierarchy.platforms:
+        lacks = node + " is not %s"
+    else:
+        lacks = node + " has no %s platform"
+    message = "%s %s %s, but %s, and only the %s take %s: " % (
+        subject,
+        verb,
+        _ENTRIES[attr],
+        lacks % _alternatives(takers),
+        _takers(takers, kind),
+        attr,
+    )
+    if node == hierarchy.root:
+        message += "add %s to platforms, or remove %s" % (_alternatives(takers), subject)
+    else:
+        message += "remove " + subject
+    return message + (_TEST_FILES if kind == "test" else "")
+
 def _settings_error(hierarchy, unsupported, targeted, node, attrs, qualified_attrs, kind):
     """The error of the dict of attributes of the library or the test of a node, or None."""
     library = "%s %s" % (_LIBRARY_NAMES[node], kind)
@@ -125,11 +185,25 @@ def _settings_error(hierarchy, unsupported, targeted, node, attrs, qualified_att
     # attributes, once it knows that it declares the test.
     for key in sorted(attrs) if node in LIBRARY_NODES else []:
         if key in qualified_attrs:
+            takers = _ATTR_NODES.get(key, [node])
+            if node not in takers:
+                return "%s sets %s, which only the %s take: pass %s to the macro%s" % (
+                    node,
+                    key,
+                    _takers(takers, kind),
+                    _alternatives([_qualified(key, taker) for taker in takers]),
+                    _TEST_FILES if kind == "test" else "",
+                )
             return "%s sets %s: pass %s to the macro" % (node, key, _qualified(key, node))
         if key in QUALIFIED_ATTRS:
             return "%s sets %s: a %s has no %s" % (node, key, kind, key)
-        if key == _DERIVED_ATTR:
-            return "%s sets %s, which the macro derives from the sources" % (node, key)
+        if key in _DERIVED_ATTRS:
+            return "%s sets %s, which the macro derives from the %s: pass %s to the macro" % (
+                node,
+                key,
+                _ENTRIES[_DERIVED_ATTRS[key]],
+                _qualified(_DERIVED_ATTRS[key], node),
+            )
     if attrs and node not in targeted:
         return _untargeted_error(
             hierarchy,
@@ -164,24 +238,34 @@ def _unknown_qualifier_error(hierarchy, aliases, key, qualifier):
         return message + ", the platforms %s and the aliases %s" % (platforms, ", ".join(sorted(aliases)))
     return message + " and the platforms " + platforms
 
-def _list_error(hierarchy, unsupported, covered, attr, node, value, selectable):
-    """The error of the type of a list, or of entries for a qualifier that is not in `covered`, as it covers no listed platform."""
-    subject, _ = _subject(hierarchy, attr, node)
+def _list_error(hierarchy, unsupported, covered, attr, node, value, selectable, kind):
+    """The error of the type of a list, or of entries for a qualifier that takes none: it is not in `covered`, as it covers no listed platform, or no library or test of its platforms takes the attribute."""
+    subject, verb = _subject(hierarchy, attr, node)
+    entries = "options" if attr in _STRING_ATTRS else "labels"
     if type(value) == "select":
         if attr == "srcs":
             return ("%s must be a list of labels, not a select: the macro derives the fragments from the sources " +
                     "when it is called, before any select() is resolved") % subject
         if node not in selectable:
-            return ("%s must be a list of labels, not a select: only %s may be a select(), as the macro " +
+            return ("%s must be a list of %s, not a select: only %s may be a select(), as the macro " +
                     "selects the %s of each konan target itself") % (
                 subject,
+                entries,
                 _enumeration([_qualified(attr, platform) for platform in selectable]),
                 attr,
             )
     elif type(value) != "list":
-        return "%s must be a list of labels, not a %s" % (subject, type(value))
+        return "%s must be a list of %s, not a %s" % (subject, entries, type(value))
     elif not value:
         return None
+    elif attr in _STRING_ATTRS:
+        for entry in value:
+            if type(entry) != "string":
+                return "%s must be a list of options, each a string: %s is not one" % (subject, repr(entry))
+    if attr in _ATTR_NODES:
+        error = _untaken_error(hierarchy, covered, attr, node, subject, verb, kind)
+        if error:
+            return error
     if node not in covered:
         return _untargeted_error(hierarchy, unsupported, node, subject, "lists " + _ENTRIES[attr], subject)
     return None
@@ -251,7 +335,8 @@ def parse_declaration(
     Returns:
       `struct(error = message)` for the first error: of the platforms, of the aliases, of the
       keyword arguments taken in sorted order, of the settings, and then of the lists, each
-      qualifier taken after those it refines. Otherwise a struct of:
+      qualifier taken after those it refines: a list of labels cannot repeat a label, nor one of
+      a list it refines, while a list of options, the `opts`, may. Otherwise a struct of:
       - `error`: None;
       - `hierarchy`: the hierarchy;
       - `platforms`: the listed platforms, in tree order;
@@ -298,8 +383,12 @@ def parse_declaration(
             return _error("%s: only %s take a group or a platform" % (key, _enumeration(attrs)))
         if suffix != None and key not in _COMMON_ATTRS:
             return _error("%s: only %s take an alias" % (key, _enumeration(attrs)))
-        if key == _DERIVED_ATTR:
-            return _error("%s: the macro derives it from the sources" % key)
+        if key in _DERIVED_ATTRS:
+            return _error("%s: the macro derives it from the %s; pass %s to the macro" % (
+                key,
+                _ENTRIES[_DERIVED_ATTRS[key]],
+                _DERIVED_ATTRS[key],
+            ))
         rule_attrs[key] = kwargs[key]
 
     for node in nodes:
@@ -323,14 +412,15 @@ def parse_declaration(
             value = given[attr].get(qualifier)
             if value == None:
                 continue
-            error = _list_error(hierarchy, unsupported, qualifiers.platforms, attr, qualifier, value, selectable)
+            error = _list_error(hierarchy, unsupported, qualifiers.platforms, attr, qualifier, value, selectable, kind)
             if error:
                 return _error(error)
             if type(value) == "list" and not value:
                 continue
             found[attr][qualifier] = value
-            if type(value) != "list":
-                # The labels of a select() cannot be read before it is resolved.
+            if type(value) != "list" or attr in _STRING_ATTRS:
+                # The labels of a select() cannot be read before it is resolved, and options may
+                # repeat.
                 continue
             subject, verb = _subject(hierarchy, attr, qualifier)
             labels = {}
@@ -400,14 +490,15 @@ def platform_list(declaration, attr, platform):
       The lists concatenated, the missing ones skipped: `deps + deps_native + deps_apple + deps_ios
       + deps_ios_arm64` for the deps of `ios_arm64`, and `deps + deps_non_android + deps_jvm` for
       those of `jvm` below an alias `non_android`. A label that two qualifiers list, neither
-      refining the other, is kept once, where it comes first. The list of `jvm` or `android` may
-      be a select(), which comes last; the result is then a select().
+      refining the other, is kept once, where it comes first, while the `opts` are kept as
+      written, so that the option of a more specific qualifier comes last. The list of `jvm` or
+      `android` may be a select(), which comes last; the result is then a select().
     """
     merged = []
     kept = {}
     for qualifier in declaration.qualifiers.of_platform[platform]:
         value = declaration.lists[attr].get(qualifier, [])
-        if type(value) == "list":
+        if type(value) == "list" and attr not in _STRING_ATTRS:
             # Two qualifiers that share the platform without one covering the other, e.g. an alias
             # and a group, may both list a label, which a library takes once.
             fresh = []

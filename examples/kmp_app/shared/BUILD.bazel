@@ -40,6 +40,8 @@ kt_multiplatform_library(
 #   shared_test_android  as a local test, on the JVM of the host, with the Android `actual`;
 #   shared_test_ios      in the iOS simulator, in the test bundle of ios_unit_test, on an arm64 Mac:
 #                        elsewhere it is skipped, as incompatible.
+# The resources of jvmTest are a list of the macro, resources_jvm, on the classpath of the JVM test;
+# those of iosTest are an attribute of ios_unit_test, in `ios`, which bundles them.
 # The device target ios_arm64 of //shared is not listed: its tests would need a signed bundle.
 
 # kotlin.test on the JVM and on Android, with JUnit 4; the Kotlin/Native distribution has its own.
@@ -60,15 +62,13 @@ kt_multiplatform_test(
         resources = ["src/iosTest/resources/ios_fixture.txt"],
     ),
     ios_test_rule = ios_unit_test,
-    jvm = dict(
-        resources = ["src/jvmTest/resources/jvm_fixture.txt"],
-    ),
     library = ":shared",
     platforms = [
         "jvm",
         "android",
         "ios_simulator_arm64",
     ],
+    resources_jvm = ["src/jvmTest/resources/jvm_fixture.txt"],
     srcs_android = glob(["src/androidUnitTest/kotlin/**/*.kt"]),
     srcs_ios = glob(["src/iosTest/kotlin/**/*.kt"]),
     srcs_jvm = glob(["src/jvmTest/kotlin/**/*.kt"]),

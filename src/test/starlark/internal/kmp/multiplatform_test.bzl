@@ -13,12 +13,19 @@ load("//kotlin:kmp.bzl", "kt_multiplatform_library")
 load("//kotlin:native.bzl", "KtKlibInfo")
 
 # buildifier: disable=bzl-visibility
+load("//kotlin/internal/kmp:declaration.bzl", "parse_declaration")
+
+# buildifier: disable=bzl-visibility
+load("//kotlin/internal/kmp:derive.bzl", "derive_fragments")
+
+# buildifier: disable=bzl-visibility
 load("//kotlin/internal/kmp:fragment.bzl", "KtFragmentInfo", "KtFragmentsGraphInfo", "kt_kmp_fragments_graph")
 
 # buildifier: disable=bzl-visibility
 load(
     "//kotlin/internal/kmp:multiplatform.bzl",
     "alias_branches",
+    "android_resources_error",
     "display_label",
     "konan_target_selects",
     "konan_targets_compatibility",
@@ -366,10 +373,63 @@ def _display_label_test(ctx):
 
     return unittest.end(env)
 
+def _android_resources_error(platforms, aliases = None, srcs = [], resources = [], **kwargs):
+    declaration = parse_declaration(platforms, {"resources": resources, "srcs": srcs}, {}, kwargs, aliases = aliases)
+    if declaration.error:
+        return "the declaration fails: " + declaration.error
+    return android_resources_error(declaration, derive_fragments(declaration.lists["srcs"], declaration.qualifiers))
+
+def _android_resources_error_test(ctx):
+    env = unittest.begin(ctx)
+
+    # An Android library that compiles no source builds no jar, so its resources would be left out:
+    # the message names the lists that give it some, from common down.
+    no_jar = "but android compiles no source, and a kt_android_library without sources builds no jar to hold " + \
+             "resources: list sources for android, e.g. in srcs_android, or remove "
+    asserts.equals(
+        env,
+        "the Android library receives resources, " + no_jar + "it",
+        _android_resources_error(["jvm", "android"], resources = ["a.txt"], srcs_jvm = ["Jvm.kt"]),
+    )
+    asserts.equals(
+        env,
+        "the Android library receives resources_android, " + no_jar + "it",
+        _android_resources_error(["android"], resources_android = select({"//conditions:default": ["a.txt"]})),
+    )
+    asserts.equals(
+        env,
+        "the Android library receives resources, resources_mobile and resources_android, " + no_jar + "them",
+        _android_resources_error(
+            ["jvm", "android", "ios_arm64"],
+            aliases = {"mobile": ["android", "ios_arm64"]},
+            resources = ["a.txt"],
+            resources_android = ["c.txt"],
+            resources_jvm = ["d.txt"],
+            resources_mobile = ["b.txt"],
+            srcs_ios_arm64 = ["Ios.kt"],
+            srcs_jvm = ["Jvm.kt"],
+        ),
+    )
+
+    # The sources of android, of a fragment it refines, or of its single list are a jar, the JVM
+    # library builds one of resources alone, and a library without Android resources has no error.
+    for platforms, kwargs in [
+        (["jvm", "android"], dict(resources = ["a.txt"], srcs_android = ["Android.kt"])),
+        (["jvm", "android"], dict(resources = ["a.txt"], srcs = ["Common.kt"])),
+        (["android"], dict(resources_android = ["a.txt"], srcs = ["Common.kt"])),
+        (["jvm", "android"], dict(resources_jvm = ["a.txt"])),
+        (["jvm"], dict(resources = ["a.txt"])),
+        (["jvm", "android"], dict()),
+    ]:
+        asserts.equals(env, None, _android_resources_error(platforms, **kwargs))
+
+    return unittest.end(env)
+
 konan_targets_compatibility_test = unittest.make(_konan_targets_compatibility_test)
 konan_target_selects_test = unittest.make(_konan_target_selects_test)
 alias_branches_test = unittest.make(_alias_branches_test)
 display_label_test = unittest.make(_display_label_test)
+android_resources_error_test = unittest.make(_android_resources_error_test)
 
 def multiplatform_test_suite(name):
     """Declares multiplatform libraries and the tests of what kt_multiplatform_library declares.
@@ -379,7 +439,7 @@ def multiplatform_test_suite(name):
     """
 
     # Every platform compiles the common sources, the konan targets the non-JVM ones of native, and
-    # each konan target those of apple or linux too. The opt-in of native is for the Linux target alone.
+    # each konan target those of apple or linux too. The opt-in is for the Linux target alone.
     kt_multiplatform_library(
         name = "mpp",
         platforms = [
@@ -389,10 +449,7 @@ def multiplatform_test_suite(name):
             "ios_simulator_arm64",
         ],
         srcs = _COMMON,
-        native = dict(opts = select({
-            "//kotlin/native/platforms:is_linux_arm64": ["-opt-in=kotlin.ExperimentalStdlibApi"],
-            "//conditions:default": [],
-        })),
+        opts_linux_arm64 = ["-opt-in=kotlin.ExperimentalStdlibApi"],
         srcs_apple = ["testdata/Platform.apple.kt"],
         srcs_jvm = ["testdata/Platform.jvm.kt"],
         srcs_linux = ["testdata/Platform.linux.kt"],
@@ -1064,6 +1121,7 @@ leaf ios_simulator_arm64
         konan_target_selects_test,
         alias_branches_test,
         display_label_test,
+        android_resources_error_test,
     )
 
     native.test_suite(

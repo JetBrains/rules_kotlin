@@ -96,6 +96,10 @@ kt_native_ksp_sources(
 # JVM and ANDROID are the leaves `jvm` and `android`, with their KSP outputs; the leaves of the konan
 # targets are empty. The `actual` declarations are in the leaves of the JVM and Android and in the
 # fragments of the Apple and Linux sources, so every platform compiles one `actual` per `expect`.
+#
+# The opts are compiler options of every platform, kotlinc for the JVM and Android and konanc for
+# the konan targets: common/Greeting.kt uses its ExperimentalGreetingApi without @OptIn, an error
+# on a platform that does not get the option. Those of some platforms would be e.g. opts_native.
 kt_multiplatform_library(
     name = "shared",
     srcs = COMMON,
@@ -111,6 +115,7 @@ kt_multiplatform_library(
         custom_package = "examples.kmp.shared",
         manifest = "android/AndroidManifest.xml",
     ),
+    opts = ["-opt-in=examples.kmp.shared.ExperimentalGreetingApi"],
     platforms = [
         "jvm",
         "android",
