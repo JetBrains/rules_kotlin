@@ -1,6 +1,6 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `73246a89` (2026-11-27). It covers 44 commits, from `09145518` to `73246a89`, on top of upstream master `239007ef`
+Snapshot: `a3065249` (2026-11-28). It covers 46 commits, from `09145518` to `a3065249`, on top of upstream master `239007ef`
 ("Add Kover code coverage support (#1831)"). Together they touch 311 files: 260 added and 51 upstream files modified.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
@@ -267,6 +267,21 @@ upgrade script.
     - `cache_test.bzl`, `StaticCacheTest.kt`, two modes more in `NativeCompilationModesTest.kt` (the arguments of the
       cache actions through `aquery --include_aspects`) and a Kotlin/Native binary in `CompileAvoidanceTest.kt`.
       `examples/native/repro_check.sh` builds a second time with the setting on. "Static caches" in `docs/kmp.md`.
+45. `f7298f0a` Record the static caches of the Kotlin/Native libraries in the branch map
+    - This map up to `73246a89`, covering `773efe01` and `73246a89`.
+46. `a3065249` Dead-strip the test bundle of kt_native_xctest_library when its link reads static caches
+    - Revises `73246a89` and `499989e0`. With the setting on, the test bundle of an `ios_unit_test` whose Kotlin code
+      uses a platform library failed to link: the rule links with `-produce static`, so konanc runs no linker, and the
+      cache of a platform library is one object file whose unused declarations refer to system libraries the bundle
+      does not link. `//shared:shared_test_ios` of `examples/kmp_app` had 196 undefined symbols, from the caches of
+      `platform.posix` (`_res_9_*`) and `platform.darwin` (`_BZ2_*`, `_dns_*`, `_at_*`, `_compression_*`).
+    - `link.bzl`: `link_reads_caches(ctx)`, true when the toolchain has `static_caches` and `link_opts` has no `-opt`;
+      `link_native` calls it. `xctest.bzl`: the library adds `_CACHED_LINK_FLAGS`, `-Wl,-dead_strip`, to the
+      `user_link_flags` of its `CcInfo` under the same condition. With the setting off, the flags are as before.
+    - `cache_test.bzl`: the flag with the caches of the deps and with the system cache alone, none with `-opt` and none
+      with the setting off. `NativeXctestTest.kt`: the iOS source calls `platform.posix` and `platform.darwin`, and the
+      suite runs once more with the setting on. "Test bundles" under "Static caches" in `docs/kmp.md`, and the
+      docstring of the rule.
 
 ## Current public surface
 
@@ -313,7 +328,8 @@ upgrade script.
   - `experimental_native_header_klibs` (off)
   - `experimental_native_build_tools_api` (on)
   - `experimental_native_static_caches` (off): the libraries below a Kotlin/Native link compile into static caches,
-    which the link reads, for a konan target whose distribution has a system cache and a link without `-opt`.
+    which the link reads, for a konan target whose distribution has a system cache and a link without `-opt`. A
+    `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to the link of its test bundle.
 - Tags: `kt_native_header_klib_incompatible`, `kt_native_static_cache_incompatible`, and the existing
   `kt_abi_plugin_incompatible`.
 - Exec hosts are `linux-x86_64` and `macos-aarch64`. Konan targets: `linux_x64` and `linux_arm64` on both hosts;
@@ -496,6 +512,12 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `-Xpartial-linkage-loglevel=error` for the cache of a `kt_native_library`, and the default for a `kt_klib_import`.
   - The private klib of a linking rule has no cache: the link compiles it.
   - No patched compiler in rules_kotlin for the speed of cache actions.
+  - `kt_native_xctest_library` adds `-Wl,-dead_strip` to the link of its test bundle only when its own link reads
+    caches (`link_reads_caches`, `a3065249`). Not always: a build with the setting off keeps the arguments of its
+    bundle link, and a bundle that links today is not stripped. Not the `linkerOpts` of the klibs: analysis does not
+    know which platform libraries a link uses, and the same need exists without caches. Not a link without caches for
+    `-produce static`, and not a partial link of the archive (`ld -r -dead_strip`), a new action for what the bundle
+    link does. The flag strips the whole bundle, the Swift and Objective-C deps of the test included.
 - KMP example tests (`b9da1fb9`):
   - Local unit test scenarios split across `examples/kmp` (fragments, KSP, `kotlinx-coroutines-test`, Robolectric via
     `@robolectric` and `rules_android_maven` jars) and `examples/kmp_app` (Gradle layout and `.xctest` simulator
@@ -560,6 +582,12 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - The rewrite of the archive member modes has a unit test only: no executor showed another mode than 644.
     `ZERO_AR_DATE` is not set for the cache actions, as `repro_check.sh` found no difference.
   - `KonanLauncherTest.kt` has a ktlint finding on line 302 since `b5406adc`; no ktlint test covers the test sources.
+  - A Docker run on a Linux x86_64 host found a system cache for `linux_x64` and none for `linux_arm64`. It was not
+    delivered and is not verified: `docs/kmp.md` still says that the distribution of a Linux host was not tried.
+- Test bundles with static caches (`a3065249`):
+  - The `linkerOpts` of the klibs do not reach the link of a test bundle, with or without caches: a system library
+    that a test does use, e.g. `libresolv`, stays a dep or a `linkopts` of the `ios_unit_test`.
+  - The fix ran for `ios_simulator_arm64` only. `ios_arm64` needs a device, and no test links a macOS test bundle.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
