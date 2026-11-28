@@ -23,7 +23,9 @@ import kotlin.io.path.writeText
  * an Intel host, which is no konan target, the iOS test is skipped and the suite still passes.
  * `bazel coverage` of the suite, which instruments the package of the tests, links the test bundle
  * and passes both tests; the `objc_library` is not compiled for the gcov format, which no test
- * bundle links.
+ * bundle links. With `experimental_native_static_caches`, the suite passes too: the iOS source of
+ * the library uses `platform.posix` and `platform.darwin`, whose caches the test bundle links
+ * without the code that nothing uses.
  */
 class NativeXctestTest : BazelIntegrationTestBase() {
   @Test
@@ -190,15 +192,26 @@ class NativeXctestTest : BazelIntegrationTestBase() {
       internal fun decorate(name: String): String = name.uppercase()
       """.trimIndent(),
     )
-    for (platform in listOf("ios", "jvm")) {
-      shared.resolve("Platform.$platform.kt").writeText(
-        """
-        package shared
+    // The iOS source uses a declaration of platform.posix and one of platform.darwin: with static
+    // caches, the test bundle then links the whole cache of each.
+    shared.resolve("Platform.ios.kt").writeText(
+      """
+      package shared
 
-        actual fun platform(): String = "$platform"
-        """.trimIndent(),
-      )
-    }
+      import platform.darwin.dispatch_get_main_queue
+      import platform.posix.getpid
+
+      actual fun platform(): String =
+          if (getpid() > 0 && dispatch_get_main_queue() != null) "ios" else "unknown"
+      """.trimIndent(),
+    )
+    shared.resolve("Platform.jvm.kt").writeText(
+      """
+      package shared
+
+      actual fun platform(): String = "jvm"
+      """.trimIndent(),
+    )
     shared.resolve("GreetingTest.kt").writeText(
       """
       package shared
@@ -368,5 +381,20 @@ class NativeXctestTest : BazelIntegrationTestBase() {
     val covered = suite(command = "coverage")
     assertResult(covered, "//shared:shared_test_ios", "PASSED")
     assertResult(covered, "//shared:shared_test_jvm", "PASSED")
+
+    // With static caches, the caches of platform.posix and platform.darwin refer to system
+    // libraries the test bundle does not link, from declarations the tests do not use: the bundle
+    // links without that code, and still runs the Kotlin tests and the test case of the deps.
+    val cached = suite("--@rules_kotlin//kotlin/settings:experimental_native_static_caches=true")
+    assertLogs(
+      "//shared:shared_test with static caches",
+      cached,
+      listOf(
+        "Test Case '-[KotlinNativeTests_shared_shared_test_ios_lib testKotlin]' passed (",
+        "Test Case '-[BundledTest testBundled]' passed (",
+      ) + listOf("greets", "decorates").map { "[       OK ] shared.GreetingTest.$it" },
+    )
+    assertResult(cached, "//shared:shared_test_ios", "PASSED")
+    assertResult(cached, "//shared:shared_test_jvm", "PASSED")
   }
 }

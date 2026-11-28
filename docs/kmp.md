@@ -459,6 +459,16 @@ of the linking rule itself.
   library. konanc builds the cache of a library on the caches of the libraries it depends on, so
   the libraries that depend on a tagged one have no cache either: the link compiles them, and
   reads the caches of the libraries below.
+- **Test bundles.** A `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
+  the link of its test bundle, through its `CcInfo`. The cache of a platform library of the
+  distribution is one object file: one declaration of `platform.posix` that a test or a library
+  uses makes the bundle link the whole cache, whose other declarations refer to system libraries
+  the bundle does not link, e.g. `libresolv`, and without the flag the link fails with undefined
+  symbols (`_res_9_*`). With it, the linker drops the code that nothing refers to, in the whole
+  bundle: that of the Swift and Objective-C deps of the test too. A library that links with
+  `-opt` does not add the flag, and neither does any library with the setting off. A system
+  library that a test does use is not found this way: it stays a dep or a `linkopts` of the
+  `ios_unit_test`, as without caches.
 - **Size.** The outputs grow. In `examples/native` on a macOS arm64 host, `hello.kexe` grows from
   0.7 MB to 1.4 MB, the executable of a test from 2.0 MB to 2.9 MB, and the static library of the
   framework `GreeterKit` from 1.0 MB to 22.9 MB.

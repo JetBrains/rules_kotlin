@@ -34,7 +34,7 @@ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//kotlin/internal/kmp:fragment.bzl", "KtFragmentInfo")
 load("//kotlin/internal/kmp:fragments.bzl", "collect_fragments")
 load(":cache.bzl", "kt_native_cache_aspect")
-load(":link.bzl", "LINK_ATTRS", "link_native")
+load(":link.bzl", "LINK_ATTRS", "link_native", "link_reads_caches")
 load(":providers.bzl", "KtKlibInfo")
 load(":targets.bzl", "KONAN_TARGETS")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
@@ -45,6 +45,15 @@ load(":transition.bzl", "kt_native_transition")
 # with the library. Each is one argument: Bazel keeps one of two equal link flags.
 _RUNTIME_LINK_FLAGS = ["-lc++", "-lobjc", "-Wl,-framework,Foundation"]
 _IOS_RUNTIME_LINK_FLAGS = ["-Wl,-framework,UIKit"]
+
+# What the linker of the test bundle also gets when the link of the library reads static caches
+# (see link_reads_caches). The cache of a platform library of the distribution is one object file,
+# so one declaration that a test uses loads the wrappers of all of them, and those refer to system
+# libraries the test bundle does not link, e.g. libresolv for platform.posix: the klib names them
+# in its linker options, which konanc gives the linker it runs and which do not travel with a
+# static library. Stripped of the code nothing refers to, the bundle has no such reference left. A
+# link without caches compiles the wrappers the code uses alone, and needs no flag.
+_CACHED_LINK_FLAGS = ["-Wl,-dead_strip"]
 
 # The feature with which a C++ toolchain instruments what it compiles in the gcov format, the
 # default one of a coverage build, of any target. The object file of the XCTest case then needs the
@@ -155,6 +164,8 @@ def _kt_native_xctest_library_impl(ctx):
     link_flags = list(_RUNTIME_LINK_FLAGS)
     if KONAN_TARGETS[tc.konan_target].apple_platform.startswith("ios"):
         link_flags.extend(_IOS_RUNTIME_LINK_FLAGS)
+    if link_reads_caches(ctx):
+        link_flags.extend(_CACHED_LINK_FLAGS)
     tests_linking_context = cc_common.create_linking_context(
         linker_inputs = depset([cc_common.create_linker_input(
             owner = ctx.label,
@@ -213,7 +224,12 @@ kt_native_xctest_library = rule(
     of its deps, so they share no Kotlin state. The test bundle links the static library like any other one, the
     object files that something refers to, and only the XCTest case whole; a native library that a klib refers to,
     e.g. an Objective-C or Swift SDK, is a dep of the test next to this library, `ios_unit_test(deps = [...])`, with
-    `linkopts = ["-ObjC"]` when the Objective-C categories of a static library have to load. XCTest sees the one
+    `linkopts = ["-ObjC"]` when the Objective-C categories of a static library have to load. When the link of the
+    library reads static caches (the build setting `experimental_native_static_caches`, without `-opt` in
+    `link_opts`), the library adds `-Wl,-dead_strip` to the link of the test bundle, which then drops the code that
+    nothing refers to, that of the other deps of the test too: the cache of a platform library, e.g.
+    `platform.posix`, is one object file, whose unused declarations refer to system libraries the test bundle does
+    not link, and a system library that a test does use stays a dep or a `linkopts` of the test. XCTest sees the one
     test case of a library, not the Kotlin tests, and the Kotlin test runner gets no options, e.g. no
     `--ktest_filter`: it runs every test. Kotlin/Native compiles for the iOS version `minVersion.ios` of its
     `konan.properties`; with a lower `minimum_os_version`, the test bundle links with the warning that an object file

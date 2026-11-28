@@ -78,6 +78,18 @@ def executable_runfiles(ctx):
         [data[DefaultInfo].default_runfiles for data in ctx.attr.data],
     )
 
+def link_reads_caches(ctx):
+    """Whether the link of a rule reads static caches, those of the distribution and of its libraries.
+
+    Args:
+      ctx: the context of a rule with LINK_ATTRS, using the Kotlin/Native toolchain type.
+
+    Returns:
+      True when the konan target has static caches (see the toolchain) and the link is not
+      optimized: the caches are debug code.
+    """
+    return ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE].static_caches != None and "-opt" not in ctx.attr.link_opts
+
 def link_native(
         ctx,
         *,
@@ -122,7 +134,7 @@ def link_native(
 
     klib_deps = collect_klib_deps(tc.konan_target, ctx.attr.deps + extra_deps)
     caches = None
-    if tc.static_caches and "-opt" not in ctx.attr.link_opts:
+    if link_reads_caches(ctx):
         caches = collect_caches(ctx.attr.deps + extra_deps)
     main_klib = None
     if fragments.srcs if fragments else ctx.files.srcs:

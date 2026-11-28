@@ -6,6 +6,7 @@ actions of an aspect, whose arguments //src/test/integration:native_compilation_
 """
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load(
     "//kotlin:native.bzl",
     "kt_klib_import",
@@ -38,6 +39,9 @@ load(
 )
 
 _CACHE_DIRECTORY = "-Xcache-directory="
+
+# The flag with which the linker of a test bundle drops the code nothing refers to.
+_DEAD_STRIP = "-Wl,-dead_strip"
 
 def _basenames(paths):
     return sorted([path.rpartition("/")[2] for path in paths])
@@ -84,6 +88,19 @@ def _uncached_link_test_impl(ctx):
         [f.path for f in link.inputs.to_list() if ".kncache" in f.path or "/klib/cache/" in f.path],
     )
     asserts.equals(env, ctx.attr.klibs, _basenames(libraries(tool)))
+
+    return analysistest.end(env)
+
+def _xctest_dead_strip_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    # The library tells the linker of the test bundle to strip dead code when its own link reads
+    # caches, of which the bundle would link code that nothing uses, and only then.
+    tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
+    asserts.equals(env, ctx.attr.reads_caches, prefixed(tool, _CACHE_DIRECTORY) != [], str(tool))
+    linker_inputs = analysistest.target_under_test(env)[CcInfo].linking_context.linker_inputs.to_list()
+    flags = [flag for linker_input in linker_inputs for flag in linker_input.user_link_flags]
+    asserts.equals(env, [_DEAD_STRIP] if ctx.attr.reads_caches else [], [flag for flag in flags if flag == _DEAD_STRIP], str(flags))
 
     return analysistest.end(env)
 
@@ -136,6 +153,10 @@ _LINK_ATTRS = {
     "konan_target": attr.string(doc = "the konan target of the link"),
 }
 
+_DEAD_STRIP_ATTRS = {
+    "reads_caches": attr.bool(doc = "whether the link of the library reads caches"),
+}
+
 _INFO_ATTRS = {
     "cached": attr.bool(doc = "whether the target has a cache"),
     "caches": attr.string_list(doc = "the basenames of the caches of the target and of the libraries below it, sorted"),
@@ -156,12 +177,22 @@ cached_xctest_link_test = analysistest.make(
     attrs = _LINK_ATTRS,
     config_settings = with_fake_cc_toolchain(_IOS_SIMULATOR_ARM64),
 )
+cached_xctest_dead_strip_test = analysistest.make(
+    _xctest_dead_strip_test_impl,
+    attrs = _DEAD_STRIP_ATTRS,
+    config_settings = with_fake_cc_toolchain(_IOS_SIMULATOR_ARM64),
+)
 
 # With the build setting off, as by default.
 uncached_link_test = analysistest.make(
     _uncached_link_test_impl,
     attrs = _LINK_ATTRS,
     config_settings = for_target("linux_arm64"),
+)
+uncached_xctest_dead_strip_test = analysistest.make(
+    _xctest_dead_strip_test_impl,
+    attrs = _DEAD_STRIP_ATTRS,
+    config_settings = with_fake_cc_toolchain(for_target("ios_simulator_arm64")),
 )
 
 # With the build setting on, for a link that cannot use caches.
@@ -319,6 +350,20 @@ def native_cache_test_suite(name):
         tags = ["manual"],
     )
 
+    # Test libraries whose links differ in the caches they can read.
+    kt_native_xctest_library(
+        name = "cache_xctests_without_deps",
+        srcs = ["testdata/greeter.kt"],
+        tags = ["manual"],
+    )
+    kt_native_xctest_library(
+        name = "cache_mid_xctests_opt",
+        srcs = ["testdata/greeter.kt"],
+        associates = [":cache_mid"],
+        link_opts = ["-opt"],
+        tags = ["manual"],
+    )
+
     # Binaries whose links differ in the caches they can read.
     kt_native_binary(
         name = "cache_hello_without_deps",
@@ -379,6 +424,32 @@ def native_cache_test_suite(name):
         caches = mid_caches,
         klibs = mid_klibs,
         konan_target = "ios_simulator_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+
+    # The test bundle of a library whose link reads caches strips dead code, also when the link
+    # reads the system cache alone. With -opt, and without the build setting, it links as it does
+    # in a build without caches.
+    cached_xctest_dead_strip_test(
+        name = "cache_xctest_dead_strip_test",
+        target_under_test = ":cache_mid_xctests",
+        reads_caches = True,
+        target_compatible_with = not_on_windows(),
+    )
+    cached_xctest_dead_strip_test(
+        name = "cache_xctest_without_deps_dead_strip_test",
+        target_under_test = ":cache_xctests_without_deps",
+        reads_caches = True,
+        target_compatible_with = not_on_windows(),
+    )
+    cached_xctest_dead_strip_test(
+        name = "cache_xctest_opt_dead_strip_test",
+        target_under_test = ":cache_mid_xctests_opt",
+        target_compatible_with = not_on_windows(),
+    )
+    uncached_xctest_dead_strip_test(
+        name = "cache_off_xctest_dead_strip_test",
+        target_under_test = ":cache_mid_xctests",
         target_compatible_with = not_on_windows(),
     )
 
@@ -527,10 +598,14 @@ def native_cache_test_suite(name):
             ":cache_link_imported_test",
             ":cache_link_without_deps_test",
             ":cache_off_link_test",
+            ":cache_off_xctest_dead_strip_test",
             ":cache_opt_link_test",
             ":cache_test_link_test",
             ":cache_unstaged_link_fails_test",
             ":cache_without_system_cache_link_test",
+            ":cache_xctest_dead_strip_test",
             ":cache_xctest_link_test",
+            ":cache_xctest_opt_dead_strip_test",
+            ":cache_xctest_without_deps_dead_strip_test",
         ],
     )
