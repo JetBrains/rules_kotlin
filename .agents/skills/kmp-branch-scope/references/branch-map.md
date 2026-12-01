@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `a3065249` (2026-11-28). It covers 46 commits, from `09145518` to `a3065249`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 311 files: 260 added and 51 upstream files modified.
+Snapshot: `ff081aa8` (2026-12-01). It covers 48 commits, from `09145518` to `ff081aa8`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 313 files: 262 added and 51 upstream files modified.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -51,6 +51,7 @@ upgrade script.
 7. `e0f1b4c7` Resolve Kotlin Multiplatform Maven dependencies and import klibs
    - `//kotlin/settings:kotlin_platform_type` with `kt_native_transition`, and the `native`/`native_<t>` config_settings.
    - `kt_klib_import`, and the `kmp_maven` extension: a manifest pinned by bazel-kmp-resolver through `@<hub>//pin`.
+     The manifest and the pin target are gone since `ff081aa8`.
    - `docs/kmp_dependencies.md`.
    - Its message calls bazel-kmp-resolver 0.4.0 unpublished, but the commit pins it (`KMP_RESOLVER_SHA256` in
      `kmp_maven_impl.bzl`), and `docs/kmp_dependencies.md` says pinning needs nothing set.
@@ -282,6 +283,27 @@ upgrade script.
       with the setting off. `NativeXctestTest.kt`: the iOS source calls `platform.posix` and `platform.darwin`, and the
       suite runs once more with the setting on. "Test bundles" under "Static caches" in `docs/kmp.md`, and the
       docstring of the rule.
+47. `a1295caa` Record the dead-stripped test bundle of a cached kt_native_xctest_library in the branch map
+    - This map up to `a3065249`, covering `f7298f0a` and `a3065249`.
+48. `ff081aa8` Resolve kmp_maven installs once into MODULE.bazel.lock as facts, without a manifest or a pin target
+    - Revises `e0f1b4c7`, `706fca24` and `9b3bb81c`. `kmp_maven.install` has no `manifest`, the hub no `//pin`, and
+      there is no `kmp_manifest.json`, schema version or `bazel_kmp_resolver` repository. The extension resolves an
+      install inside its evaluation when `MODULE.bazel.lock` has no facts for its inputs, and returns the libraries as
+      facts (`extension_metadata(reproducible = True, facts = ...)`); `bazel mod deps --lockfile_mode=update` brings
+      a stale lockfile up to date. Needs Bazel 8.5, and fails with that message on an older one.
+    - Facts: `<install>` is `{"resolver", "inputs", "libraries": [<id>...], "digest"}`, and `"<install> <library id>"`
+      the variants of a library. One fact per library, as Bazel rejects a fact nested more than 7 levels deep. The
+      inputs are `artifacts`, `repositories`, `platforms`, `substitutions` and `ignore_published_checksums`;
+      `extra_dependencies`, `excluded_artifacts` and `fetch_sources` are applied to the hub and resolve nothing.
+    - `kmp_maven_impl.bzl`: `install_facts`, `reusable_libraries`, `manifest_libraries` (drops `None`),
+      `resolver_arguments`, `resolver_cache_dir`, `repository_credentials`, `resolver_failure`. The manifest, pin
+      script and unpinned-hub code is deleted. `kmp_maven.bzl` downloads the resolver with `module_ctx.download` on a
+      miss, runs it with a timeout of an hour, and reads the netrc with `read_netrc`/`read_user_netrc`/`use_netrc`.
+    - bazel-kmp-resolver 0.5.0 (`1db8bb6` of that repository): its manifest is `{"libraries": ...}` alone, and
+      `check-bazel-manifest` is gone. Its macOS arm64 asset was built locally and uploaded to the release.
+    - `examples/kmp` and `examples/kmp_app` commit `MODULE.bazel.lock` (`.gitignore` negates the two paths) and get
+      `exclude/8.x`. `docs/kmp_dependencies.md` has "Resolving into the lockfile" with the stale lockfile, the content
+      of the lockfile, the resolver binary and private repositories. `docs/kotlin.md` is unchanged.
 
 ## Current public surface
 
@@ -292,7 +314,10 @@ upgrade script.
 - Module extensions:
   - `@rules_kotlin//src/main/starlark/core/repositories:native.bzl` `kotlin_native`, with the root-only tags
     `version(version, sha256, btapi_sha256)` and `targets(targets)`.
-  - `...:kmp_maven.bzl` `kmp_maven`, with `install(...)` and `resolver(version, sha256)`.
+  - `...:kmp_maven.bzl` `kmp_maven`, with `install(...)` and `resolver(version, sha256)`. An install is resolved
+    once into the facts of `MODULE.bazel.lock` (Bazel 8.5 or newer), and updated with
+    `bazel mod deps --lockfile_mode=update`. The environment variable `KMP_MAVEN_CREDENTIAL_HELPER` names a
+    credential helper for a resolution, next to the netrc file.
 - `kt_native_test` takes `env` and `env_inherit`, and supports `shard_count` and `bazel test --test_filter` (a regex
   searched in `<suite>#<test>`) through `TestLauncher.kt`, unless `link_opts` sets `-e`.
 - `kt_multiplatform_library` declares `<name>` (an alias), and `<name>_jvm`, `<name>_android` and `<name>_native` (each
@@ -337,7 +362,8 @@ upgrade script.
 - Versions:
   - JVM Kotlin `2.4.21` (`versions.bzl`, upstream).
   - Kotlin/Native `2.5.20-dev-5696` (`native_compiler.bzl`), with `2.4.21` selectable through `kotlin_native.version`.
-  - bazel-kmp-resolver `0.4.0`, pinned with per-host checksums in `kmp_maven_impl.bzl`.
+  - bazel-kmp-resolver `0.5.0`, pinned with per-host checksums in `kmp_maven_impl.bzl`. Its download URL is
+    `avan1235/bazel-kmp-resolver`, while `docs/kmp_dependencies.md` links the repository as `JetBrains/`.
 - Docs:
   - `docs/kmp.md`: the user guide, including a "From Gradle to Bazel" table, Limitations and "Build settings and tags".
   - `docs/kmp_dependencies.md` and `docs/upgrading_kotlin.md`.
@@ -412,7 +438,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `CompileAvoidance.md`: the KMP section.
   - `docs/BUILD.bazel`: stardoc.
   - `docs/kotlin.md`: generated.
-- **Local files**: `.gitignore` ignores `.junie`.
+- **Local files**: `.gitignore` ignores `.junie`, and keeps `examples/kmp/MODULE.bazel.lock` and
+  `examples/kmp_app/MODULE.bazel.lock` out of its `MODULE.bazel.lock` pattern: they hold the facts of `kmp_maven`
+  (`ff081aa8`). Every other lockfile stays local.
 
 ## Superseded designs: do not reintroduce
 
@@ -445,6 +473,10 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 - `opts` and `resources` in the `jvm`, `android` and `native` dicts of `kt_multiplatform_library` and
   `kt_multiplatform_test`, and a `select()` on `is_<konan target>` for the options of one konan target. Pass `opts`,
   `resources` and their `_<qualifier>` lists instead (`4a3a89e6`).
+- The pinned manifest of `kmp_maven`: the `manifest` attribute of `kmp_maven.install`, `kmp_manifest.json`,
+  `bazel run @<hub>//pin`, the hub that fails until it is pinned, the `bazel_kmp_resolver` repository, and the schema
+  version, `inputsHash` and `asked*` header of the manifest with `check-bazel-manifest`. The libraries are facts of
+  `MODULE.bazel.lock` (`ff081aa8`).
 
 ## Decisions kept on purpose (212eac0a and earlier)
 
@@ -522,6 +554,21 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - Local unit test scenarios split across `examples/kmp` (fragments, KSP, `kotlinx-coroutines-test`, Robolectric via
     `@robolectric` and `rules_android_maven` jars) and `examples/kmp_app` (Gradle layout and `.xctest` simulator
     bundles), rather than adding `rules_apple` to `examples/kmp` or a third workspace.
+- The lockfile facts of `kmp_maven` (`ff081aa8`):
+  - Facts of `MODULE.bazel.lock`, not a manifest file of the workspace: no second lockfile, no pin command and no
+    unpinned hub. The price is Bazel 8.5 for `kmp_maven`; the other rules keep building with Bazel 7 and newer.
+  - A fact per library and one per install, not one fact (Bazel rejects more than 7 levels of nesting) and not a JSON
+    string (unreadable in a review). The resolver version and the inputs are in the fact, not `facts_version`
+    (Bazel 9.3) and not a hash of the inputs. The `digest` makes a lockfile merged from two resolutions stale.
+  - The resolver has no schema version: rules_kotlin pins a release and is upgraded with it. `kmp_maven.resolver`
+    stays, and its version is the one the facts record.
+  - Credentials come from the netrc file and from `KMP_MAVEN_CREDENTIAL_HELPER`, never from attributes of the tag.
+    The credentials file of a resolution is emptied after the run.
+  - The examples leave the lockfile mode at its default: the integration runner overrides rules_kotlin with the
+    release archive, whose module graph differs, and Bazel rejects their lockfiles with `--lockfile_mode=error`
+    then. `--lockfile_mode=error` is documented for users, and the example lockfiles are checked by hand.
+  - `examples/kmp` and `examples/kmp_app` have `exclude/8.x`: Bazel 8 does not read a lockfile of Bazel 9, and
+    would resolve again from the network.
 
 ## Open ends at the snapshot
 
@@ -588,6 +635,14 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - The `linkerOpts` of the klibs do not reach the link of a test bundle, with or without caches: a system library
     that a test does use, e.g. `libresolv`, stays a dep or a `linkopts` of the `ios_unit_test`.
   - The fix ran for `ios_simulator_arm64` only. `ios_arm64` needs a device, and no test links a macOS test bundle.
+- `kmp_maven` facts (`ff081aa8`):
+  - No resolution of a private repository ran: the netrc credentials file and the credential helper are covered by
+    unit tests of the arguments only.
+  - The extension ran with Bazel 9.3.2 on macOS arm64 and Linux arm64. Bazel 8.5 to 9.2, Windows and Linux x86_64
+    were not tried.
+  - `SKILL.md` still lists "Bazel 7, 8 and 9 keep working" without the exception of `kmp_maven`.
+  - A Kotlin upgrade refreshes the two committed lockfiles (`scripts/upgrade_kotlin.sh`), which then have to be
+    committed with it.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
@@ -603,6 +658,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   Inside an example, `bazel test //...` runs with the network off and path mapping on.
 - Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths, by default and with
   static caches on) and `examples/native/e2e_linux_docker.sh`.
+- After a change of `kmp_maven` or of the installs of `examples/kmp` and `examples/kmp_app`: in each example,
+  `bazel mod deps --lockfile_mode=update`, then `bazel --output_base=<scratch> mod deps --lockfile_mode=error` with
+  an empty `XDG_CACHE_HOME`, which must pass without creating `rules_kotlin/bazel-kmp-resolver` there.
 - buildifier `-mode=check -lint=warn` runs on the changed `.bzl`/`BUILD` files, and ktlint on the changed Kotlin.
 - The results go under `Evidence:` of the one commit that delivers the change (`delivery.md`); `scope.sh delivery` shows
   the parts of its message.
