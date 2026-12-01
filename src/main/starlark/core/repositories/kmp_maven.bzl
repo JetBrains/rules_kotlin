@@ -1,41 +1,44 @@
-"""Module extension kmp_maven: the Maven dependencies of Kotlin Multiplatform code, from a manifest pinned with bazel-kmp-resolver.
+"""Module extension kmp_maven: the Maven dependencies of Kotlin Multiplatform code, resolved once into MODULE.bazel.lock.
 
 kmp_maven.install declares Maven coordinates as the commonMain source set of a Kotlin Gradle build
 does, e.g. `org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2`, and the platforms to resolve
-them for. `bazel run @<name>//pin` resolves them with bazel-kmp-resolver into a manifest committed
-in the workspace; from that manifest, the extension creates:
+them for. The extension resolves them with bazel-kmp-resolver and returns the resolved libraries as
+facts, which Bazel keeps in MODULE.bazel.lock; from those facts, it creates:
 - `<name>`, the hub: per library, a kt_klib_import per klib and konan target, a kt_jvm_import or
   aar_import per Android and JVM variant, and the alias `@<name>//:<group>_<artifact>` (letters
   and digits, the rest replaced by `_`), which selects the klib for the Kotlin/Native rules, the
   Android variant on Android and the JVM variant otherwise;
 - a repository per Maven module, which downloads its files by URL and integrity when a build
-  needs them, so a build only downloads the artifacts of the platforms it builds for;
-- `bazel_kmp_resolver`, the binary of the resolver, which only the pin target fetches: the release
-  asset of the host, of the release rules_kotlin pins or of kmp_maven.resolver, checked against its
-  sha256.
+  needs them, so a build only downloads the artifacts of the platforms it builds for.
 
-While the manifest is missing or stale for the inputs of the install, any target of the hub fails
-with the command pinning it, which works. See docs/kmp_dependencies.md.
+The resolver runs only when the lockfile has no facts for the inputs of an install: on the machine
+of whoever changes them, who commits the lockfile. A checkout with that lockfile resolves nothing
+and downloads no resolver. With `--lockfile_mode=error`, Bazel fails on a stale lockfile and names
+the command updating it, `bazel mod deps --lockfile_mode=update`. See docs/kmp_dependencies.md.
 """
 
-load("@bazel_tools//tools/build_defs/repo:utils.bzl", "get_auth")
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "get_auth", "read_netrc", "read_user_netrc", "use_netrc")
 load(
     ":kmp_maven_impl.bzl",
     "KMP_DEFAULT_REPOSITORIES",
     "KMP_PLATFORMS",
-    "KMP_RESOLVER_LABEL",
-    "KMP_RESOLVER_REPOSITORY",
     "collect_kmp_maven_config",
-    "decode_manifest",
     "hub_build_file",
-    "manifest_problem",
+    "install_facts",
+    "manifest_libraries",
     "module_build_file",
     "module_repositories",
-    "pin_build_file",
-    "pin_script",
+    "repository_credentials",
+    "resolver_arguments",
+    "resolver_cache_dir",
     "resolver_download",
-    "unpinned_build_file",
+    "resolver_failure",
+    "reusable_libraries",
 )
+
+# A resolution downloads the artifacts it resolves into the cache of the resolver, gigabytes for
+# an app on a cold cache, so it gets an hour instead of the ten minutes of module_ctx.execute.
+_RESOLVE_TIMEOUT_SECONDS = 3600
 
 def _reproducible(repository_ctx):
     # Bazel <8.3.0 lacks repository_ctx.repo_metadata
@@ -57,7 +60,7 @@ def _kmp_maven_module_repository_impl(repository_ctx):
     return _reproducible(repository_ctx)
 
 kmp_maven_module_repository = repository_rule(
-    doc = "The files of a Maven module of a kmp_maven manifest, downloaded by URL and integrity.",
+    doc = "The files of a Maven module of a kmp_maven.install, downloaded by URL and integrity.",
     implementation = _kmp_maven_module_repository_impl,
     attrs = {
         "files": attr.string_list_dict(
@@ -68,116 +71,132 @@ kmp_maven_module_repository = repository_rule(
 )
 
 def _kmp_maven_hub_repository_impl(repository_ctx):
-    attr = repository_ctx.attr
-    repository_ctx.file("BUILD.bazel", attr.build_file, executable = False)
-    repository_ctx.file("pin/BUILD.bazel", attr.pin_build_file, executable = False)
-    repository_ctx.file("pin/pin.sh", attr.pin_script, executable = True)
+    repository_ctx.file("BUILD.bazel", repository_ctx.attr.build_file, executable = False)
     return _reproducible(repository_ctx)
 
 kmp_maven_hub_repository = repository_rule(
-    doc = "The hub of a kmp_maven.install: the imports and aliases of its libraries, and its pin target.",
+    doc = "The hub of a kmp_maven.install: the imports and aliases of its libraries.",
     implementation = _kmp_maven_hub_repository_impl,
     attrs = {
         "build_file": attr.string(doc = "the content of the BUILD file of the root package", mandatory = True),
-        "pin_build_file": attr.string(doc = "the content of the BUILD file of the pin package", mandatory = True),
-        "pin_script": attr.string(doc = "the content of pin/pin.sh", mandatory = True),
     },
 )
 
-_RESOLVER_BUILD = """\
-# The bazel-kmp-resolver binary of the pin targets of kmp_maven. Generated by rules_kotlin.
-filegroup(
-    name = "bazel-kmp-resolver",
-    srcs = ["bin/{executable}"],
-    visibility = ["//visibility:public"],
-)
-"""
+def _netrc(module_ctx):
+    """The netrc file of the user, parsed: the one the downloads of Bazel authenticate with (see get_auth of @bazel_tools)."""
+    if "NETRC" in module_ctx.os.environ:
+        return read_netrc(module_ctx, module_ctx.os.environ["NETRC"])
+    return read_user_netrc(module_ctx)
 
-def _kmp_resolver_repository_impl(repository_ctx):
-    attr = repository_ctx.attr
-    download = resolver_download(
-        repository_ctx.os.name,
-        repository_ctx.os.arch,
-        struct(version = attr.version, sha256 = attr.sha256),
-    )
+def _resolver(module_ctx, release, netrc):
+    """Downloads the resolver binary of the host, checked against its sha256, and returns its path."""
+    download = resolver_download(module_ctx.os.name, module_ctx.os.arch, release)
     if download.error:
-        fail(download.error)
-    repository_ctx.download(
+        fail("kmp_maven: " + download.error)
+    module_ctx.report_progress("Downloading bazel-kmp-resolver %s" % release.version)
+    binary = module_ctx.path("resolver/" + download.executable)
+    module_ctx.download(
         download.url,
-        output = "bin/" + download.executable,
+        output = binary,
         sha256 = download.sha256,
         executable = True,
-        auth = get_auth(repository_ctx, [download.url]),
+        auth = use_netrc(netrc, [download.url], {}),
     )
-    repository_ctx.file("BUILD.bazel", _RESOLVER_BUILD.format(executable = download.executable), executable = False)
-    return _reproducible(repository_ctx)
+    return binary
 
-kmp_resolver_repository = repository_rule(
-    doc = "The bazel-kmp-resolver binary of the pin targets: the release asset of the host, checked against its sha256.",
-    implementation = _kmp_resolver_repository_impl,
-    attrs = {
-        "sha256": attr.string_dict(doc = "the sha256 of the release asset of each host"),
-        "version": attr.string(doc = "the release of bazel-kmp-resolver", mandatory = True),
-    },
-)
+def _resolve(module_ctx, install, release, resolver, netrc):
+    """Runs the resolver for the inputs of an install and returns the libraries of its manifest.
 
-def _read_manifest(module_ctx, manifest):
-    """The content of the manifest of an install, "" when it is missing; watched, so pinning it re-runs the extension."""
-    path = module_ctx.path(manifest)
-    if not path.exists:
-        module_ctx.watch(path)
-        return ""
-    return module_ctx.read(manifest)
+    The credentials reach the resolver the way they reach the downloads of Bazel: the netrc entries
+    of the repositories, through a file that is emptied after the run, and the credential helper of
+    KMP_MAVEN_CREDENTIAL_HELPER. Neither is part of the facts or of a message.
+    """
+    inputs = install.inputs
+    module_ctx.report_progress("Resolving %d artifacts of kmp_maven.install(name = \"%s\") for %s" % (
+        len(inputs.coordinates),
+        install.name,
+        ", ".join(inputs.platforms),
+    ))
+    directory = "installs/" + install.name
+    manifest = module_ctx.path(directory + "/manifest.json")
+    cache_dir = resolver_cache_dir(
+        module_ctx.os.name,
+        {name: module_ctx.getenv(name) for name in ["HOME", "LOCALAPPDATA", "XDG_CACHE_HOME"]},
+    ) or str(module_ctx.path("cache"))
+
+    credentials = repository_credentials(use_netrc(netrc, inputs.repositories, {}))
+    credentials_file = module_ctx.path(directory + "/credentials.json") if credentials else None
+    if credentials_file:
+        module_ctx.file(credentials_file, json.encode(credentials), executable = False)
+    result = module_ctx.execute(
+        [resolver] + resolver_arguments(
+            inputs,
+            cache_dir,
+            str(manifest),
+            credentials_file = str(credentials_file) if credentials_file else None,
+            credential_helper = module_ctx.getenv("KMP_MAVEN_CREDENTIAL_HELPER"),
+        ),
+        timeout = _RESOLVE_TIMEOUT_SECONDS,
+    )
+    if credentials_file:
+        module_ctx.file(credentials_file, "", executable = False)
+    if result.return_code != 0:
+        fail(resolver_failure(install.name, inputs, release, result.return_code, result.stderr))
+    return manifest_libraries(json.decode(module_ctx.read(manifest, watch = "no")))
 
 def _kmp_maven_impl(module_ctx):
     config = collect_kmp_maven_config(module_ctx.modules)
+    if not config.installs:
+        return module_ctx.extension_metadata(reproducible = True)
+    if not hasattr(module_ctx, "facts"):
+        fail("kmp_maven keeps the resolved libraries of an install as facts in MODULE.bazel.lock, which needs " +
+             "Bazel 8.5 or newer: upgrade Bazel, e.g. in .bazelversion")
+    facts = {}
+    resolver = None
+    netrc = None
     for install in config.installs:
-        manifest = decode_manifest(_read_manifest(module_ctx, install.manifest))
-        problem = manifest_problem(install.name, install.manifest_path, manifest, install.inputs)
-        if problem:
-            build_file = unpinned_build_file(install.name, problem)
-        else:
-            build_file = hub_build_file(install.name, install.manifest_path, manifest, install.fetch_sources, install.extra_dependencies, install.excluded_artifacts)
-            for name, files in module_repositories(install.name, manifest, install.fetch_sources).items():
-                kmp_maven_module_repository(
-                    name = name,
-                    files = {file_name: [download.integrity] + download.urls for file_name, download in files.items()},
-                )
+        libraries = reusable_libraries(module_ctx.facts.get, install.name, install.inputs, config.resolver.version)
+        if libraries == None:
+            if resolver == None:
+                netrc = _netrc(module_ctx)
+                resolver = _resolver(module_ctx, config.resolver, netrc)
+            libraries = _resolve(module_ctx, install, config.resolver, resolver, netrc)
+        facts.update(install_facts(install.name, install.inputs, config.resolver.version, libraries))
+        for name, files in module_repositories(install.name, libraries, install.fetch_sources).items():
+            kmp_maven_module_repository(
+                name = name,
+                files = {file_name: [download.integrity] + download.urls for file_name, download in files.items()},
+            )
         kmp_maven_hub_repository(
             name = install.name,
-            build_file = build_file,
-            pin_build_file = pin_build_file(install.name, KMP_RESOLVER_LABEL),
-            pin_script = pin_script(install.name, install.manifest_path, install.inputs),
+            build_file = hub_build_file(install.name, libraries, install.fetch_sources, install.extra_dependencies, install.excluded_artifacts),
         )
-    kmp_resolver_repository(
-        name = KMP_RESOLVER_REPOSITORY,
-        version = config.resolver.version,
-        sha256 = config.resolver.sha256,
-    )
-    return module_ctx.extension_metadata(reproducible = True)
+    return module_ctx.extension_metadata(reproducible = True, facts = facts)
 
 _install_tag = tag_class(
-    doc = """Maven libraries of Kotlin Multiplatform code, resolved for platforms into a manifest pinned in the workspace.
+    doc = """Maven libraries of Kotlin Multiplatform code, resolved for platforms once, into `MODULE.bazel.lock`.
 
     Only the root module may declare installs, each with its own name: the hub repository to
-    `use_repo`. Run `bazel run @<name>//pin` to write the manifest after adding the tag or changing
-    its artifacts, repositories, platforms, substitutions or ignored published checksums, and commit it.""",
+    `use_repo`. After adding the tag or changing its artifacts, repositories, platforms,
+    substitutions or ignored published checksums, run `bazel mod deps --lockfile_mode=update`,
+    which resolves the install with bazel-kmp-resolver, and commit `MODULE.bazel.lock`. A build
+    with that lockfile resolves nothing. Needs Bazel 8.5 or newer.""",
     attrs = {
         "artifacts": attr.string_list(
             doc = "The Maven coordinates, `group:artifact:version`, e.g. `org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2`.",
             mandatory = True,
         ),
         "excluded_artifacts": attr.string_list(
-            doc = "Libraries of the manifest the hub leaves out, `group:artifact` each, as the `exclude` of a Gradle " +
+            doc = "Resolved libraries the hub leaves out, `group:artifact` each, as the `exclude` of a Gradle " +
                   "configuration: the library has no targets and the variants of the other libraries have no dep on it, " +
                   "e.g. `net.java.dev.jna:jna-jpms`, which the natives of vlcj depend on and which carries the packages of " +
-                  "the `jna` other libraries depend on. No input of the resolver: changing it does not make the manifest stale.",
+                  "the `jna` other libraries depend on. No input of the resolver: changing it resolves nothing.",
         ),
         "extra_dependencies": attr.string_list_dict(
             doc = "Dependencies the published metadata of a library omits, `{\"group:artifact\": [\"group:artifact\", ...]}`, " +
                   "e.g. the Compose libraries a library compiled against without declaring them. Each is a dep of every " +
                   "variant of the library, for its platform, as the dependencies of the metadata are, and must be a " +
-                  "library of the manifest: an artifact of the install or a dependency of one. The dexing of an " +
+                  "resolved library: an artifact of the install or a dependency of one. The dexing of an " +
                   "android_binary desugars each library against its own dependencies, and fails on a type they lack.",
         ),
         "fetch_sources": attr.bool(
@@ -186,13 +205,9 @@ _install_tag = tag_class(
         "ignore_published_checksums": attr.string_list(
             doc = "Libraries whose artifacts do not match the checksums their repository publishes, `group:artifact:version` " +
                   "of the exact library (the platform-specific variant of a KMP library, e.g. " +
-                  "`me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0`, not its umbrella). The pin ignores the mismatch " +
+                  "`me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0`, not its umbrella). The resolver ignores the mismatch " +
                   "of these libraries only, and records the sha256 of the content it downloads as the integrity of their " +
                   "artifacts, which Bazel verifies every download against. Every other library keeps failing on a mismatch.",
-        ),
-        "manifest": attr.label(
-            doc = "The manifest, a file of a package of the root module, e.g. `//:kmp_manifest.json`. The pin target writes it.",
-            mandatory = True,
         ),
         "name": attr.string(
             doc = "The name of the hub repository, e.g. `kmp_maven`.",
@@ -215,16 +230,17 @@ _install_tag = tag_class(
 )
 
 _resolver_tag = tag_class(
-    doc = """The release of bazel-kmp-resolver the pin targets download, instead of the one rules_kotlin pins.
+    doc = """The release of bazel-kmp-resolver that resolves the installs, instead of the one rules_kotlin pins.
 
     Only the root module may declare it. Its checksums override those rules_kotlin pins for the same
-    version; on a host without checksum, the pin target fails with the asset to add.""",
+    version; on a host without checksum, resolving fails with the asset to add. The lockfile records
+    the version that resolved an install, so another version resolves it again.""",
     attrs = {
         "sha256": attr.string_dict(
             doc = "The sha256 of the release asset per host: linux-arm64, linux-x64, macos-arm64, macos-x64, windows-x64.",
         ),
         "version": attr.string(
-            doc = "The release, e.g. 0.4.0.",
+            doc = "The release, e.g. 0.5.0.",
             mandatory = True,
         ),
     },

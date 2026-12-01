@@ -1,18 +1,11 @@
 """A manifest of bazel-kmp-resolver for the tests of kmp_maven: an excerpt of its testResources/manifest-all_platforms.json.
 
-The resolution of org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2 by bazel-kmp-resolver 039a4dc, with the
-ios_arm64, linux_x64, android and jvm variants of its four libraries, the askedPlatforms of those platforms, and
-the wasm_js variant of coroutines, which rules_kotlin skips.
+The resolution of org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2 for ios_arm64, linux_x64, android and jvm, as
+bazel-kmp-resolver 0.5.0 writes it: the variants of its four libraries, and the wasm_js variant of coroutines,
+which rules_kotlin skips.
 """
 
 COROUTINES_MANIFEST = """{
-  "schemaVersion": 2,
-  "resolverVersion": "dev",
-  "inputsHash": "4e5edb31b791efb172a39571452fe731c8625a0201aec4186b6f22bba3600416",
-  "askedPlatforms": ["ios_arm64", "linux_x64", "android", "jvm"],
-  "askedCoordinates": ["org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"],
-  "askedRepositories": ["https://repo1.maven.org/maven2"],
-  "askedSubstitutions": [],
   "libraries": {
     "org.jetbrains.kotlin:kotlin-stdlib:2.1.0": {
       "id": "org.jetbrains.kotlin:kotlin-stdlib:2.1.0",

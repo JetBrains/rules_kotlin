@@ -85,9 +85,9 @@ kotlin_native.targets(targets = [
 # The Maven dependencies of the multiplatform code, as the commonMain dependencies of a Gradle
 # build: @kmp_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core is the klib of the konan target
 # for the Kotlin/Native rules, the Android variant on Android and the JVM variant otherwise. Builds
-# download the artifacts pinned in kmp_manifest.json; after changing the install, pin it again with
-# `bazel run @kmp_maven//pin`, which downloads the bazel-kmp-resolver release rules_kotlin pins, and
-# commit it.
+# download the artifacts MODULE.bazel.lock records; after changing the install, run
+# `bazel mod deps --lockfile_mode=update`, which resolves it with the bazel-kmp-resolver release
+# rules_kotlin pins, and commit the lockfile (see docs/kmp_dependencies.md).
 kmp_maven = use_extension("@rules_kotlin//src/main/starlark/core/repositories:kmp_maven.bzl", "kmp_maven")
 kmp_maven.install(
     name = "kmp_maven",
@@ -98,8 +98,8 @@ kmp_maven.install(
         # The annotations of the DI fixture, which the KSP processor reads from the klibs and jars.
         "me.tatarka.inject:kotlin-inject-runtime-kmp:0.9.0",
     ],
-    # The iOS klibs of kotlin-inject 0.9.0 are published with checksums of another build: the pin
-    # records the sha256 of the content it downloads, which Bazel verifies on every fetch.
+    # The iOS klibs of kotlin-inject 0.9.0 are published with checksums of another build: the
+    # resolver records the sha256 of the content it downloads, which Bazel verifies on every fetch.
     ignore_published_checksums = [
         "me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0",
         "me.tatarka.inject:kotlin-inject-runtime-iossimulatorarm64:0.9.0",
@@ -112,7 +112,6 @@ kmp_maven.install(
         "me.tatarka.inject:kotlin-inject-runtime-kmp-linuxarm64:0.9.0",
         "me.tatarka.inject:kotlin-inject-runtime-kmp-linuxx64:0.9.0",
     ],
-    manifest = "//:kmp_manifest.json",
     platforms = [
         "jvm",
         "android",

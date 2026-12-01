@@ -7,6 +7,9 @@
 trace.profile.gz
 .idea
 MODULE.bazel.lock
+# These lockfiles keep the libraries kmp_maven resolved (docs/kmp_dependencies.md).
+!examples/kmp/MODULE.bazel.lock
+!examples/kmp_app/MODULE.bazel.lock
 user.bazelrc
 .bazelbsp
 .junie

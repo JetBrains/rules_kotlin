@@ -502,7 +502,8 @@ Kotlin release, whose klibs compile through the Kotlin Build Tools API: see
 * [docs/kmp.md](docs/kmp.md): the guide: setup, platforms, rules, from Gradle to Bazel, the Android
   and iOS apps, limitations.
 * [docs/kmp_dependencies.md](docs/kmp_dependencies.md): the Maven dependencies of multiplatform code,
-  with the `kmp_maven` module extension.
+  with the `kmp_maven` module extension, which resolves them once into `MODULE.bazel.lock` (Bazel 8.5
+  or newer).
 * [docs/kotlin.md](docs/kotlin.md): the API reference of the rules.
 * Examples: [examples/native](examples/native), [examples/kmp](examples/kmp) and
   [examples/kmp_app](examples/kmp_app), an Android app and an iOS app sharing one module.

@@ -11,8 +11,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOL=//src/main/kotlin/io/bazel/kotlin/upgrade:upgrade_kotlin
 
-# The modules whose MODULE.bazel.lock pins the Kotlin release through rules_kotlin. The lockfiles
-# are not committed (.gitignore); refreshing the local ones keeps them in step with the new pins.
+# The modules whose MODULE.bazel.lock pins the Kotlin release through rules_kotlin. Refreshing them
+# keeps them in step with the new pins. Only those of examples/kmp and examples/kmp_app are
+# committed (.gitignore), as they record the libraries kmp_maven resolved.
 LOCKED_MODULES=(. examples/jetpack_compose examples/kmp examples/kmp_app examples/native)
 
 usage() {
@@ -48,7 +49,7 @@ tool_args() {
   done
 }
 
-# Refreshes the local MODULE.bazel.lock of each module given that has one.
+# Refreshes the MODULE.bazel.lock of each module given that has one.
 refresh_lockfiles() {
   local module
   for module in "$@"; do

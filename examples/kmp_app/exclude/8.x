@@ -1,0 +1,1 @@
+kmp_maven reads the libraries it resolved from MODULE.bazel.lock, which the Bazel of .bazelversion wrote: Bazel 8 does not read a lockfile of that format, so it would resolve them again, from the network.

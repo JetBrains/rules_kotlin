@@ -13,35 +13,34 @@ load(
     "KMP_DEFAULT_REPOSITORIES",
     "KMP_PLATFORMS",
     "KMP_RESOLVER_ASSETS",
-    "KMP_RESOLVER_LABEL",
     "KMP_RESOLVER_SHA256",
     "KMP_RESOLVER_VERSION",
     "PLATFORM_ORDER",
     "collect_kmp_maven_config",
-    "decode_manifest",
     "hub_contents",
     "install_error",
+    "install_facts",
     "library_target_name",
     "manifest_libraries",
-    "manifest_problem",
     "module_build_file",
     "module_repositories",
     "module_repository_name",
     "normalized_inputs",
-    "pin_build_file",
-    "pin_script",
+    "repository_credentials",
+    "resolved_libraries",
+    "resolver_arguments",
     "resolver_asset",
+    "resolver_cache_dir",
     "resolver_download",
+    "resolver_failure",
     "resolver_release",
-    "unpinned_build_file",
+    "reusable_libraries",
     "variant_target_name",
-    "workspace_path",
 )
 load(":kmp_maven_manifest.bzl", "COROUTINES_MANIFEST")
 
 _HUB = "kmp_maven"
 _COROUTINES = "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"
-_PIN = "run 'bazel run @kmp_maven//pin'"
 
 # The targets of the libraries of the manifest, and the repositories of their Maven modules.
 _COROUTINES_LIB = "org_jetbrains_kotlinx_kotlinx_coroutines_core"
@@ -60,8 +59,9 @@ _ANDROID = str(Label("//kotlin/settings:android"))
 def _native_setting(konan_target):
     return str(Label("//kotlin/native/platforms:native_" + konan_target))
 
-def _manifest():
-    return decode_manifest(COROUTINES_MANIFEST)
+def _libraries():
+    """The libraries of the manifest, their variants by library ID, as the facts of an install keep them."""
+    return manifest_libraries(json.decode(COROUTINES_MANIFEST))
 
 def _inputs(
         artifacts = [_COROUTINES],
@@ -69,7 +69,7 @@ def _inputs(
         platforms = ["jvm", "android", "linux_x64", "ios_arm64"],
         substitutions = [],
         ignore_published_checksums = []):
-    """The normalized inputs of an install; by default the ones the manifest is pinned for."""
+    """The normalized inputs of an install; by default the ones the manifest is resolved from."""
     return normalized_inputs(artifacts, repositories, platforms, substitutions, ignore_published_checksums)
 
 def _artifact(file_name):
@@ -79,23 +79,15 @@ def _artifact(file_name):
     }
 
 def _variant(kind, library_id, variant_id, dependencies = [], exported = [], **fields):
-    """A variant of a synthetic manifest: its fields of every type, and the ones of its type."""
+    """A variant of synthetic libraries, given as a dict of library ID to variants: its fields of every type, and the ones of its type."""
     return dict(
         type = kind,
         id = library_id,
         variantId = variant_id,
         dependencies = dependencies,
         exportedDependencies = exported,
-        sourceJar = None,
         **fields
     )
-
-def _synthetic_manifest(libraries):
-    """A manifest of libraries given as a dict of ID to variants."""
-    return {
-        "libraries": {library_id: {"id": library_id, "variants": variants} for library_id, variants in libraries.items()},
-        "schemaVersion": 2,
-    }
 
 def _jvm_variant(library_id, variant_id, file_name, **kwargs):
     return _variant("jvm", library_id, variant_id, jar = _artifact(file_name), **kwargs)
@@ -105,15 +97,8 @@ def _android_variant(library_id, variant_id, file_name, **kwargs):
     return _variant("android", library_id, variant_id, artifact = _artifact(file_name), packaging = packaging, **kwargs)
 
 def _redirect_variant(platform, library_id, dependencies = [], exported = []):
-    """A variant without artifact, standing for its dependencies: no sourceJar either."""
-    return dict(
-        type = "redirect",
-        platform = platform,
-        id = library_id,
-        variantId = library_id,
-        dependencies = dependencies,
-        exportedDependencies = exported,
-    )
+    """A variant without artifact, standing for its dependencies."""
+    return _variant("redirect", library_id, library_id, dependencies, exported, platform = platform)
 
 def _install(
         name = _HUB,
@@ -121,7 +106,6 @@ def _install(
         repositories = KMP_DEFAULT_REPOSITORIES,
         platforms = KMP_PLATFORMS,
         substitutions = [],
-        manifest = Label("//:kmp_manifest.json"),
         fetch_sources = False,
         extra_dependencies = {},
         ignore_published_checksums = [],
@@ -132,7 +116,6 @@ def _install(
         repositories = repositories,
         platforms = platforms,
         substitutions = substitutions,
-        manifest = manifest,
         fetch_sources = fetch_sources,
         extra_dependencies = extra_dependencies,
         ignore_published_checksums = ignore_published_checksums,
@@ -154,7 +137,7 @@ def _platforms_follow_the_manifest_order_test(ctx):
 
     return unittest.end(env)
 
-def _inputs_are_normalized_as_the_inputs_hash_test(ctx):
+def _inputs_are_normalized_test(ctx):
     """Platforms in platform order, coordinates sorted, repositories in order, without duplicates; substitutions and ignored checksums sorted, the last substitution wins."""
     env = unittest.begin(ctx)
 
@@ -174,81 +157,179 @@ def _inputs_are_normalized_as_the_inputs_hash_test(ctx):
 
     return unittest.end(env)
 
-def _pinned_manifest_has_no_problem_test(ctx):
-    """The header of a manifest generated for the inputs of the install matches them."""
+def _facts(inputs = None, resolver = KMP_RESOLVER_VERSION, libraries = None):
+    """The facts of the install, by default of the libraries of the manifest for its inputs, as the lockfile gives them back."""
+    return json.decode(json.encode(install_facts(_HUB, inputs or _inputs(), resolver, libraries or _libraries())))
+
+def _manifest_libraries_are_the_variants_without_null_test(ctx):
+    """The libraries of a manifest are their variants by ID, without the None values Bazel drops from a fact, at any depth."""
     env = unittest.begin(ctx)
 
-    manifest = _manifest()
-    asserts.equals(env, 2, manifest["schemaVersion"])
-    asserts.equals(env, None, manifest_problem(_HUB, "kmp_manifest.json", manifest, _inputs()))
-    asserts.equals(env, None, manifest_problem(_HUB, "kmp_manifest.json", manifest, _inputs(artifacts = [_COROUTINES, _COROUTINES])))
+    manifest = json.decode(COROUTINES_MANIFEST)
+    libraries = manifest_libraries(manifest)
+    asserts.equals(env, sorted(manifest["libraries"].keys()), sorted(libraries.keys()))
+    asserts.equals(env, manifest["libraries"][_COROUTINES]["variants"], libraries[_COROUTINES])
+
+    stripped = manifest_libraries({"libraries": {
+        "org.example:lib:1": {
+            "id": "org.example:lib:1",
+            "variants": [
+                {"klibs": [{"artifact": {"extra": None, "urls": ["u"]}, "role": "main"}], "sourceJar": None, "type": "klib"},
+                {"dependencies": [], "jar": {"urls": []}, "sourceJar": {"urls": ["s"]}, "type": "jvm"},
+            ],
+        },
+        "org.example:none:1": {"id": "org.example:none:1"},
+    }})
+    asserts.equals(
+        env,
+        {
+            "org.example:lib:1": [
+                {"klibs": [{"artifact": {"urls": ["u"]}, "role": "main"}], "type": "klib"},
+                {"dependencies": [], "jar": {"urls": []}, "sourceJar": {"urls": ["s"]}, "type": "jvm"},
+            ],
+            "org.example:none:1": [],
+        },
+        stripped,
+    )
+    asserts.equals(env, {}, manifest_libraries({}))
 
     return unittest.end(env)
 
-def _stale_manifest_names_the_field_test(ctx):
-    """A changed coordinate, platform, repository order or substitution makes the manifest stale."""
+def _facts_record_what_the_libraries_are_resolved_from_test(ctx):
+    """An install has a fact of its inputs, resolver version and library IDs, and a fact per library: its variants."""
     env = unittest.begin(ctx)
 
-    manifest = _manifest()
+    libraries = _libraries()
+    ignored = ["me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0"]
+    facts = install_facts(_HUB, _inputs(ignore_published_checksums = ignored), KMP_RESOLVER_VERSION, libraries)
+    asserts.equals(env, [_HUB] + sorted(["kmp_maven " + library_id for library_id in libraries]), sorted(facts.keys()))
+    install = facts[_HUB]
+    asserts.equals(env, ["digest", "inputs", "libraries", "resolver"], sorted(install.keys()))
+    asserts.equals(env, KMP_RESOLVER_VERSION, install["resolver"])
     asserts.equals(
         env,
-        ("@kmp_maven: the manifest kmp_manifest.json is stale: its askedCoordinates is " +
-         "[\"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2\"], but kmp_maven.install(name = \"kmp_maven\") " +
-         "declares [\"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1\"]; run 'bazel run @kmp_maven//pin' and commit it"),
-        manifest_problem(_HUB, "kmp_manifest.json", manifest, _inputs(artifacts = ["org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1"])),
+        [
+            "org.jetbrains.kotlin:kotlin-stdlib:2.1.0",
+            "org.jetbrains.kotlinx:atomicfu:0.26.1",
+            _COROUTINES,
+            "org.jetbrains:annotations:23.0.0",
+        ],
+        install["libraries"],
     )
+    asserts.equals(
+        env,
+        {
+            "artifacts": [_COROUTINES],
+            "ignore_published_checksums": ignored,
+            "platforms": ["ios_arm64", "linux_x64", "android", "jvm"],
+            "repositories": ["https://repo1.maven.org/maven2"],
+            "substitutions": [],
+        },
+        install["inputs"],
+    )
+    asserts.equals(env, libraries[_COROUTINES], facts["kmp_maven " + _COROUTINES])
 
-    platforms = manifest_problem(_HUB, "kmp_manifest.json", manifest, _inputs(platforms = ["jvm", "android", "linux_x64", "ios_arm64", "macos_arm64"]))
-    asserts.true(env, "is stale: its askedPlatforms is [\"ios_arm64\",\"linux_x64\",\"android\",\"jvm\"]" in platforms, platforms)
+    # The facts are what Bazel stores in MODULE.bazel.lock: they survive its JSON unchanged, and
+    # none is nested deeper than the six levels Bazel allows below the facts of an extension.
+    asserts.equals(env, facts, json.decode(json.encode(facts)))
+    klib = facts["kmp_maven org.jetbrains.kotlinx:atomicfu:0.26.1"][0]
+    asserts.equals(env, "string", type(klib["klibs"][0]["artifact"]["urls"][0]))
+
+    # The facts of two installs do not collide.
+    other = install_facts("other", _inputs(), KMP_RESOLVER_VERSION, libraries)
+    asserts.equals(env, [], [key for key in other if key in facts])
+
+    return unittest.end(env)
+
+def _facts_are_reused_for_the_same_inputs_and_resolver_test(ctx):
+    """The libraries of the facts are reused when the install declares the inputs they are resolved from, in any order, and runs the same resolver."""
+    env = unittest.begin(ctx)
+
+    libraries = _libraries()
+    facts = _facts()
+    asserts.equals(env, libraries, reusable_libraries(facts.get, _HUB, _inputs(), KMP_RESOLVER_VERSION))
+
+    # The order and the duplicates of the artifacts and platforms are no inputs.
+    same = _inputs(artifacts = [_COROUTINES, _COROUTINES], platforms = ["ios_arm64", "jvm", "linux_x64", "android", "jvm"])
+    asserts.equals(env, libraries, reusable_libraries(facts.get, _HUB, same, KMP_RESOLVER_VERSION))
+
+    # What the hub applies to the resolved libraries is no input: the config of an install that only
+    # differs by it has the inputs of the facts.
+    def inputs_of(**kwargs):
+        return collect_kmp_maven_config([_module("root", True, install = [_install(platforms = ["jvm", "android", "linux_x64", "ios_arm64"], **kwargs)])]).installs[0].inputs
+
+    for hub_time in [
+        dict(fetch_sources = True),
+        dict(extra_dependencies = {"org.jetbrains.kotlinx:kotlinx-coroutines-core": ["org.jetbrains.kotlinx:atomicfu"]}),
+        dict(excluded_artifacts = ["org.jetbrains:annotations"]),
+    ]:
+        asserts.equals(env, libraries, reusable_libraries(facts.get, _HUB, inputs_of(**hub_time), KMP_RESOLVER_VERSION), str(hub_time))
+
+    # An install is reused by its own facts only.
+    asserts.equals(env, None, reusable_libraries(facts.get, "other", _inputs(), KMP_RESOLVER_VERSION))
+
+    return unittest.end(env)
+
+def _facts_of_other_inputs_or_another_resolver_are_resolved_again_test(ctx):
+    """Missing facts, a changed input or another resolver version leave no libraries to reuse."""
+    env = unittest.begin(ctx)
+
+    facts = _facts()
+    asserts.equals(env, None, reusable_libraries({}.get, _HUB, _inputs(), KMP_RESOLVER_VERSION))
 
     google = "https://dl.google.com/dl/android/maven2"
-    two_repositories = dict(manifest, askedRepositories = KMP_DEFAULT_REPOSITORIES + [google])
-    asserts.equals(env, None, manifest_problem(_HUB, "kmp_manifest.json", two_repositories, _inputs(repositories = KMP_DEFAULT_REPOSITORIES + [google])))
-    reordered = manifest_problem(_HUB, "kmp_manifest.json", two_repositories, _inputs(repositories = [google] + KMP_DEFAULT_REPOSITORIES))
-    asserts.true(env, "is stale: its askedRepositories is" in reordered, reordered)
+    for changed in [
+        dict(artifacts = ["org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1"]),
+        dict(artifacts = [_COROUTINES, "org.jetbrains.kotlinx:atomicfu:0.26.1"]),
+        dict(platforms = ["jvm", "android", "linux_x64", "ios_arm64", "macos_arm64"]),
+        dict(platforms = ["jvm"]),
+        dict(repositories = KMP_DEFAULT_REPOSITORIES + [google]),
+        dict(substitutions = ["org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.4.21"]),
+        dict(ignore_published_checksums = ["me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0"]),
+    ]:
+        asserts.equals(env, None, reusable_libraries(facts.get, _HUB, _inputs(**changed), KMP_RESOLVER_VERSION), str(changed))
 
-    substitutions = manifest_problem(
-        _HUB,
-        "kmp_manifest.json",
-        manifest,
-        _inputs(substitutions = ["org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.4.21"]),
-    )
-    asserts.true(env, "is stale: its askedSubstitutions is []" in substitutions, substitutions)
-    asserts.true(env, substitutions.endswith(_PIN + " and commit it"), substitutions)
+    # The order of the repositories is the order artifacts are looked up in.
+    two_repositories = _facts(inputs = _inputs(repositories = KMP_DEFAULT_REPOSITORIES + [google]))
+    asserts.true(env, reusable_libraries(two_repositories.get, _HUB, _inputs(repositories = KMP_DEFAULT_REPOSITORIES + [google]), KMP_RESOLVER_VERSION) != None)
+    asserts.equals(env, None, reusable_libraries(two_repositories.get, _HUB, _inputs(repositories = [google] + KMP_DEFAULT_REPOSITORIES), KMP_RESOLVER_VERSION))
 
-    # The resolver leaves askedIgnoredPublishedChecksums out of the manifests ignoring none: absent is empty.
-    asserts.false(env, "askedIgnoredPublishedChecksums" in manifest, "the pinned manifest ignores no published checksum")
-    ignored = ["me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0"]
-    stale = manifest_problem(_HUB, "kmp_manifest.json", manifest, _inputs(ignore_published_checksums = ignored))
-    asserts.true(env, "is stale: its askedIgnoredPublishedChecksums is [], but" in stale, stale)
-    asserts.true(env, "declares [\"me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0\"]" in stale, stale)
-    ignoring = dict(manifest, askedIgnoredPublishedChecksums = ignored)
-    asserts.equals(env, None, manifest_problem(_HUB, "kmp_manifest.json", ignoring, _inputs(ignore_published_checksums = ignored)))
-    no_longer = manifest_problem(_HUB, "kmp_manifest.json", ignoring, _inputs())
-    asserts.true(env, "is stale: its askedIgnoredPublishedChecksums is [\"me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0\"], but" in no_longer, no_longer)
+    # The release of kmp_maven.resolver, or of an upgraded rules_kotlin, resolves again.
+    asserts.equals(env, None, reusable_libraries(facts.get, _HUB, _inputs(), "0.6.0"))
+    asserts.equals(env, None, reusable_libraries(_facts(resolver = "0.6.0").get, _HUB, _inputs(), KMP_RESOLVER_VERSION))
+
+    # A fact of another shape, e.g. of another rules_kotlin, is no fact.
+    install = facts[_HUB]
+    for unusable in ["0.5.0", {}, {"resolver": KMP_RESOLVER_VERSION}, dict(install, libraries = None), dict(install, inputs = [])]:
+        asserts.equals(env, None, reusable_libraries(dict(facts, **{_HUB: unusable}).get, _HUB, _inputs(), KMP_RESOLVER_VERSION), str(unusable)[:80])
 
     return unittest.end(env)
 
-def _unusable_manifest_tells_to_pin_test(ctx):
-    """An empty, missing, non-JSON or schema version 1 manifest asks to pin it."""
+def _facts_merged_from_two_resolutions_are_resolved_again_test(ctx):
+    """The libraries of the facts are reused as they were resolved: one that is missing, added or changed, as a merge of two lockfiles leaves it, resolves again."""
     env = unittest.begin(ctx)
 
-    asserts.equals(env, None, decode_manifest(""))
-    asserts.equals(env, None, decode_manifest(" \n"))
-    asserts.equals(env, False, decode_manifest("{\"schemaVersion\": "))
-    asserts.equals(
-        env,
-        ("@kmp_maven: the manifest third_party/kmp_manifest.json is empty or missing; run 'bazel run @kmp_maven//pin' " +
-         "to resolve 1 artifacts for ios_arm64, linux_x64, android, jvm, then commit it"),
-        manifest_problem(_HUB, "third_party/kmp_manifest.json", None, _inputs()),
-    )
-    not_json = manifest_problem(_HUB, "kmp_manifest.json", decode_manifest("not json"), _inputs())
-    asserts.true(env, "the manifest kmp_manifest.json is not a JSON object" in not_json, not_json)
-    asserts.equals(
-        env,
-        "@kmp_maven: the manifest kmp_manifest.json has schemaVersion 1; rules_kotlin reads version 2: run 'bazel run @kmp_maven//pin' and commit it",
-        manifest_problem(_HUB, "kmp_manifest.json", dict(_manifest(), schemaVersion = 1), _inputs()),
-    )
+    facts = _facts()
+    atomicfu = "kmp_maven org.jetbrains.kotlinx:atomicfu:0.26.1"
+
+    missing = {key: fact for key, fact in facts.items() if key != atomicfu}
+    asserts.equals(env, None, reusable_libraries(missing.get, _HUB, _inputs(), KMP_RESOLVER_VERSION))
+
+    # A variant of the other side of a merge: the inputs still match, the libraries are not the resolved ones.
+    changed = dict(facts, **{atomicfu: facts[atomicfu][:1]})
+    asserts.equals(env, None, reusable_libraries(changed.get, _HUB, _inputs(), KMP_RESOLVER_VERSION))
+
+    # A library both sides added, listed and present.
+    extra = "org.example:lib:1"
+    added = dict(facts, **{
+        _HUB: dict(facts[_HUB], libraries = sorted(facts[_HUB]["libraries"] + [extra])),
+        "kmp_maven " + extra: [],
+    })
+    asserts.equals(env, None, reusable_libraries(added.get, _HUB, _inputs(), KMP_RESOLVER_VERSION))
+
+    # A fact that no install lists is ignored: Bazel drops it when it writes the lockfile.
+    stray = dict(facts, **{"kmp_maven " + extra: []})
+    asserts.equals(env, _libraries(), reusable_libraries(stray.get, _HUB, _inputs(), KMP_RESOLVER_VERSION))
 
     return unittest.end(env)
 
@@ -260,8 +341,6 @@ def _names_test(ctx):
     asserts.equals(env, "io_ktor_ktor_client_curl", library_target_name("io.ktor:ktor-client-curl"))
     asserts.equals(env, _ATOMICFU_LINUX_REPO, module_repository_name(_HUB, "org.jetbrains.kotlinx:atomicfu-linuxx64:0.26.1"))
     asserts.equals(env, "kmp_maven__org_jetbrains_kotlin_kotlin_stdlib_2_1_0", module_repository_name(_HUB, "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"))
-    asserts.equals(env, "kmp_manifest.json", workspace_path(Label("//:kmp_manifest.json")))
-    asserts.equals(env, "third_party/kmp/manifest.json", workspace_path(Label("//third_party/kmp:manifest.json")))
 
     return unittest.end(env)
 
@@ -269,7 +348,7 @@ def _libraries_merge_versions_and_skip_wasm_test(ctx):
     """The versions of a group:artifact are one library; wasm_js variants are left out."""
     env = unittest.begin(ctx)
 
-    libraries = manifest_libraries(_manifest())
+    libraries = resolved_libraries(_libraries())
     asserts.equals(env, None, libraries.error)
     asserts.equals(
         env,
@@ -280,12 +359,12 @@ def _libraries_merge_versions_and_skip_wasm_test(ctx):
     asserts.equals(env, "org.jetbrains.kotlinx:kotlinx-coroutines-core", coroutines.group_artifact)
     asserts.equals(env, ["ios_arm64", "linux_x64", "android", "jvm"], list(coroutines.variants.keys()))
 
-    merged = manifest_libraries(_synthetic_manifest({
+    merged = resolved_libraries({
         "org.example:lib:1": [_jvm_variant("org.example:lib:1", "org.example:lib-jvm:1", "lib-jvm-1.jar")],
         "org.example:lib:2": [_variant("klib", "org.example:lib:2", "org.example:lib-linuxx64:2", platform = "linux_x64", klibs = [
             {"artifact": _artifact("lib-linuxx64-2.klib"), "role": "main"},
         ])],
-    }))
+    })
     asserts.equals(env, None, merged.error)
     asserts.equals(env, ["org.example:lib:1", "org.example:lib:2"], merged.libraries["org_example_lib"].ids)
     asserts.equals(env, ["linux_x64", "jvm"], list(merged.libraries["org_example_lib"].variants.keys()))
@@ -296,16 +375,16 @@ def _libraries_naming_the_same_target_fail_test(ctx):
     """Two group:artifacts sanitized to one name, or two versions with a variant of one platform, are an error."""
     env = unittest.begin(ctx)
 
-    same_name = manifest_libraries(_synthetic_manifest({
+    same_name = resolved_libraries({
         "org.example:a.b:1": [_jvm_variant("org.example:a.b:1", "org.example:a.b:1", "a.b-1.jar")],
         "org.example:a_b:1": [_jvm_variant("org.example:a_b:1", "org.example:a_b:1", "a_b-1.jar")],
-    }))
+    })
     asserts.equals(env, "libraries org.example:a.b:1 and org.example:a_b:1 both name the target org_example_a_b", same_name.error)
 
-    same_platform = manifest_libraries(_synthetic_manifest({
+    same_platform = resolved_libraries({
         "org.example:lib:1": [_jvm_variant("org.example:lib:1", "org.example:lib:1", "lib-1.jar")],
         "org.example:lib:2": [_jvm_variant("org.example:lib:2", "org.example:lib:2", "lib-2.jar")],
-    }))
+    })
     asserts.equals(env, "libraries org.example:lib:1 and org.example:lib:2 both have a variant for jvm", same_platform.error)
 
     return unittest.end(env)
@@ -318,7 +397,7 @@ def _hub_keeps_a_library_named_like_a_variant_apart_test(ctx):
     # androidx.datastore:datastore-preferences-android next to androidx.datastore:datastore-preferences.
     preferences = "androidx.datastore:datastore-preferences"
     preferences_android = preferences + "-android"
-    manifest = _synthetic_manifest({
+    resolved = {
         preferences + ":1.1.7": [_variant(
             "android",
             preferences + ":1.1.7",
@@ -336,11 +415,11 @@ def _hub_keeps_a_library_named_like_a_variant_apart_test(ctx):
         )],
         "org.example:lib-jvm:1": [_jvm_variant("org.example:lib-jvm:1", "org.example:lib-jvm:1", "lib-jvm-1.jar")],
         "org.example:lib:1": [_jvm_variant("org.example:lib:1", "org.example:lib-jvm:1", "lib-jvm-1.jar")],
-    })
+    }
     asserts.equals(env, "androidx_datastore_datastore_preferences_android", library_target_name(preferences_android))
     asserts.equals(env, "androidx_datastore_datastore_preferences.android", variant_target_name(library_target_name(preferences), "android"))
 
-    contents = hub_contents(_HUB, "kmp_manifest.json", manifest, False)
+    contents = hub_contents(_HUB, resolved, False)
     asserts.equals(env, None, contents.error)
     _assert_contains(env, contents.build_file, [
         """kt_jvm_import(
@@ -374,8 +453,8 @@ def _module_repositories_group_the_files_of_a_module_test(ctx):
     """A repository per Maven module: the klibs of a variant together, a module shared by android and jvm."""
     env = unittest.begin(ctx)
 
-    manifest = _manifest()
-    repositories = module_repositories(_HUB, manifest, False)
+    resolved = _libraries()
+    repositories = module_repositories(_HUB, resolved, False)
     asserts.equals(
         env,
         [
@@ -396,12 +475,12 @@ def _module_repositories_group_the_files_of_a_module_test(ctx):
     )
     asserts.equals(env, ["kotlinx-coroutines-core-jvm-1.10.2.jar"], repositories[_COROUTINES_JVM_REPO].keys())
 
-    jar = manifest["libraries"][_COROUTINES]["variants"][-1]["jar"]
+    jar = resolved[_COROUTINES][-1]["jar"]
     downloaded = repositories[_COROUTINES_JVM_REPO]["kotlinx-coroutines-core-jvm-1.10.2.jar"]
     asserts.equals(env, jar["integrity"], downloaded.integrity)
     asserts.equals(env, jar["urls"], downloaded.urls)
 
-    with_sources = module_repositories(_HUB, manifest, True)
+    with_sources = module_repositories(_HUB, resolved, True)
     asserts.equals(
         env,
         ["kotlinx-coroutines-core-jvm-1.10.2-sources.jar", "kotlinx-coroutines-core-jvm-1.10.2.jar"],
@@ -426,7 +505,7 @@ def _hub_imports_the_variants_test(ctx):
     """The klib imports, with the cinterop ones in the deps of the main one, and the JVM and Android imports."""
     env = unittest.begin(ctx)
 
-    build_file = hub_contents(_HUB, "kmp_manifest.json", _manifest(), False).build_file
+    build_file = hub_contents(_HUB, _libraries(), False).build_file
     _assert_contains(env, build_file, [
         "load(%s, \"kt_jvm_import\")\nload(%s, \"kt_klib_import\")\n" % (repr(_JVM_BZL), repr(_NATIVE_BZL)),
         "package(default_visibility = [\"//visibility:public\"])",
@@ -494,7 +573,7 @@ def _hub_aliases_select_the_variant_of_the_consumer_test(ctx):
     """The alias of a library selects its klib for the Kotlin/Native rules, its android variant on Android, its jvm one otherwise."""
     env = unittest.begin(ctx)
 
-    build_file = hub_contents(_HUB, "kmp_manifest.json", _manifest(), False).build_file
+    build_file = hub_contents(_HUB, _libraries(), False).build_file
     resolved = "kmp_maven.install(name = \\\"kmp_maven\\\") resolved it for"
     _assert_contains(env, build_file, [
         """alias(
@@ -504,7 +583,7 @@ def _hub_aliases_select_the_variant_of_the_consumer_test(ctx):
             "%s": ":org_jetbrains_kotlinx_kotlinx_coroutines_core.ios_arm64",
             "%s": ":org_jetbrains_kotlinx_kotlinx_coroutines_core.linux_x64",
         },
-        no_match_error = "org.jetbrains.kotlinx:kotlinx-coroutines-core has no klib for the konan target of this Kotlin/Native target: %s ios_arm64, linux_x64, android, jvm. Add the target to the platforms of the install and run 'bazel run @kmp_maven//pin', if the library publishes it.",
+        no_match_error = "org.jetbrains.kotlinx:kotlinx-coroutines-core has no klib for the konan target of this Kotlin/Native target: %s ios_arm64, linux_x64, android, jvm. Add the target to the platforms of the install, if the library publishes it.",
     ),
 )""" % (_native_setting("ios_arm64"), _native_setting("linux_x64"), resolved),
         """alias(
@@ -540,9 +619,9 @@ def _hub_aliases_select_the_variant_of_the_consumer_test(ctx):
     ])
 
     # A JVM library has a plain alias.
-    jvm_only = hub_contents(_HUB, "kmp_manifest.json", _synthetic_manifest({
+    jvm_only = hub_contents(_HUB, {
         "org.jetbrains:annotations:23.0.0": [_jvm_variant("org.jetbrains:annotations:23.0.0", "org.jetbrains:annotations:23.0.0", "annotations-23.0.0.jar")],
-    }), False).build_file
+    }, False).build_file
     _assert_contains(env, jvm_only, [
         """alias(
     name = "org_jetbrains_annotations",
@@ -557,7 +636,7 @@ def _hub_imports_sources_and_aars_test(ctx):
     """With fetch_sources, the sources jars are the srcjar of the JVM and Android imports; an aar is an aar_import."""
     env = unittest.begin(ctx)
 
-    with_sources = hub_contents(_HUB, "kmp_manifest.json", _manifest(), True).build_file
+    with_sources = hub_contents(_HUB, _libraries(), True).build_file
     _assert_contains(env, with_sources, [
         """    jars = ["@kmp_maven__org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm_1_10_2//:kotlinx-coroutines-core-jvm-1.10.2.jar"],
     srcjar = "@kmp_maven__org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm_1_10_2//:kotlinx-coroutines-core-jvm-1.10.2-sources.jar",
@@ -566,7 +645,7 @@ def _hub_imports_sources_and_aars_test(ctx):
     asserts.false(env, "klib-sources" in with_sources or "0.26.1-sources.jar" in with_sources, with_sources)
 
     stdlib = "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"
-    aar = hub_contents(_HUB, "kmp_manifest.json", _synthetic_manifest({
+    aar = hub_contents(_HUB, {
         "org.example:widget:1.0": [
             _variant(
                 "android",
@@ -578,7 +657,7 @@ def _hub_imports_sources_and_aars_test(ctx):
             ),
         ],
         stdlib: [_variant("android", stdlib, stdlib, artifact = _artifact("kotlin-stdlib-2.1.0.jar"), packaging = "jar")],
-    }), False).build_file
+    }, False).build_file
     _assert_contains(env, aar, [
         "load(%s, \"aar_import\")\nload(%s, \"kt_jvm_import\")\n" % (repr(_ANDROID_BZL), repr(_JVM_BZL)),
         """aar_import(
@@ -606,7 +685,7 @@ def _hub_redirects_the_variants_without_artifact_test(ctx):
     stdlib = "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"
     runtime_only = "org.example:runtime-only:1"
     aggregate = "org.example:aggregate:1"
-    manifest = _synthetic_manifest({
+    resolved = {
         # The Android variant of the JetBrains Compose runtime redirects to the AndroidX one.
         compose: [
             _redirect_variant(
@@ -622,15 +701,15 @@ def _hub_redirects_the_variants_without_artifact_test(ctx):
         runtime_only: [_android_variant(runtime_only, runtime_only, "runtime-only-1.jar"), _jvm_variant(runtime_only, runtime_only, "runtime-only-1.jar")],
         # A POM-only library aggregating others.
         aggregate: [_redirect_variant("jvm", aggregate, dependencies = ["org.example:runtime-only"], exported = ["org.jetbrains.kotlin:kotlin-stdlib"])],
-    })
+    }
 
-    libraries = manifest_libraries(manifest)
+    libraries = resolved_libraries(resolved)
     asserts.equals(env, None, libraries.error)
     asserts.equals(env, ["android", "jvm"], list(libraries.libraries["org_jetbrains_compose_runtime_runtime"].variants.keys()))
     asserts.equals(env, ["jvm"], list(libraries.libraries["org_example_aggregate"].variants.keys()))
 
     # A redirect has nothing to download: its module has no repository unless another variant has files.
-    repositories = module_repositories(_HUB, manifest, True)
+    repositories = module_repositories(_HUB, resolved, True)
     asserts.equals(
         env,
         [
@@ -642,7 +721,7 @@ def _hub_redirects_the_variants_without_artifact_test(ctx):
         repositories.keys(),
     )
 
-    build_file = hub_contents(_HUB, "kmp_manifest.json", manifest, False).build_file
+    build_file = hub_contents(_HUB, resolved, False).build_file
     _assert_contains(env, build_file, [
         # The JVM redirect is a kt_jvm_library, not a java_library: it forwards KtJvmInfo too.
         "load(%s, \"aar_import\", \"android_library\")\nload(%s, \"kt_jvm_import\", \"kt_jvm_library\")\n" % (
@@ -703,7 +782,7 @@ def _hub_aar_exports_the_targets_of_a_redirect_test(ctx):
     androidx_foundation = "androidx.compose.foundation:foundation:1.11.0-beta01"
     androidx_runtime = "androidx.compose.runtime:runtime:1.11.0-beta01"
     stdlib = "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"
-    manifest = _synthetic_manifest({
+    resolved = {
         coil: [_android_variant(coil, coil, "coil-compose-core-android-3.4.0.aar", exported = [
             "org.jetbrains.compose.foundation:foundation",
             "org.jetbrains.kotlin:kotlin-stdlib",
@@ -720,9 +799,9 @@ def _hub_aar_exports_the_targets_of_a_redirect_test(ctx):
         androidx_foundation: [_android_variant(androidx_foundation, "androidx.compose.foundation:foundation-android:1.11.0-beta01", "foundation-android-1.11.0-beta01.aar")],
         androidx_runtime: [_android_variant(androidx_runtime, "androidx.compose.runtime:runtime-android:1.11.0-beta01", "runtime-android-1.11.0-beta01.aar")],
         stdlib: [_android_variant(stdlib, stdlib, "kotlin-stdlib-2.1.0.jar")],
-    })
+    }
 
-    build_file = hub_contents(_HUB, "kmp_manifest.json", manifest, False).build_file
+    build_file = hub_contents(_HUB, resolved, False).build_file
     _assert_contains(env, build_file, [
         """aar_import(
     name = "io_coil_kt_coil3_coil_compose_core_android.android",
@@ -742,14 +821,14 @@ def _hub_aar_exports_the_targets_of_a_redirect_test(ctx):
     return unittest.end(env)
 
 def _hub_adds_the_extra_dependencies_test(ctx):
-    """The extra dependencies of a library are deps of each of its variants, for its platform; one the manifest lacks is an error."""
+    """The extra dependencies of a library are deps of each of its variants, for its platform; one that is not resolved is an error."""
     env = unittest.begin(ctx)
 
     markdown = "com.mikepenz:multiplatform-markdown-renderer:0.39.2"
     foundation = "org.jetbrains.compose.foundation:foundation:1.11.0-beta01"
     runtime = "org.jetbrains.compose.runtime:runtime:1.11.0-beta01"
     stdlib = "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"
-    manifest = _synthetic_manifest({
+    resolved = {
         # The metadata of the markdown renderer declares the standard library alone.
         markdown: [
             _jvm_variant(markdown, "com.mikepenz:multiplatform-markdown-renderer-jvm:0.39.2", "multiplatform-markdown-renderer-jvm-0.39.2.jar", exported = ["org.jetbrains.kotlin:kotlin-stdlib"]),
@@ -767,13 +846,13 @@ def _hub_adds_the_extra_dependencies_test(ctx):
             _jvm_variant(stdlib, stdlib, "kotlin-stdlib-2.1.0.jar"),
             _android_variant(stdlib, stdlib, "kotlin-stdlib-2.1.0.jar"),
         ],
-    })
+    }
     extra_dependencies = {"com.mikepenz:multiplatform-markdown-renderer": [
         "org.jetbrains.compose.runtime:runtime",
         "org.jetbrains.compose.foundation:foundation",
     ]}
 
-    build_file = hub_contents(_HUB, "kmp_manifest.json", manifest, False, extra_dependencies).build_file
+    build_file = hub_contents(_HUB, resolved, False, extra_dependencies).build_file
     _assert_contains(env, build_file, [
         """kt_jvm_import(
     name = "com_mikepenz_multiplatform_markdown_renderer.jvm",
@@ -811,7 +890,7 @@ def _hub_adds_the_extra_dependencies_test(ctx):
     ])
 
     # Without extra dependencies, the metadata alone.
-    plain = hub_contents(_HUB, "kmp_manifest.json", manifest, False).build_file
+    plain = hub_contents(_HUB, resolved, False).build_file
     _assert_contains(env, plain, [
         """aar_import(
     name = "com_mikepenz_multiplatform_markdown_renderer.android",
@@ -821,19 +900,19 @@ def _hub_adds_the_extra_dependencies_test(ctx):
 )""",
     ])
 
-    # A library the manifest lacks, as a dependency or as the library with extra dependencies.
-    prefix = "kmp_maven.install(name = \"kmp_maven\"): the manifest kmp_manifest.json has no library "
-    pin = "; add it to the artifacts of the install and run 'bazel run @kmp_maven//pin'"
-    missing_dependency = hub_contents(_HUB, "kmp_manifest.json", manifest, False, {"com.mikepenz:multiplatform-markdown-renderer": ["org.example:missing"]})
+    # A library that is not resolved, as a dependency or as the library with extra dependencies.
+    prefix = "kmp_maven.install(name = \"kmp_maven\"): its resolution has no library "
+    pin = "; add it to the artifacts of the install"
+    missing_dependency = hub_contents(_HUB, resolved, False, {"com.mikepenz:multiplatform-markdown-renderer": ["org.example:missing"]})
     asserts.equals(env, None, missing_dependency.build_file)
     asserts.equals(env, prefix + "org.example:missing, which extra_dependencies names" + pin, missing_dependency.error)
-    missing_library = hub_contents(_HUB, "kmp_manifest.json", manifest, False, {"org.example:missing": ["org.jetbrains.compose.runtime:runtime"]})
+    missing_library = hub_contents(_HUB, resolved, False, {"org.example:missing": ["org.jetbrains.compose.runtime:runtime"]})
     asserts.equals(env, prefix + "org.example:missing, which extra_dependencies names" + pin, missing_library.error)
 
     return unittest.end(env)
 
 def _hub_leaves_out_the_excluded_artifacts_test(ctx):
-    """An excluded library has no targets and no other variant depends on it; one the manifest lacks is an error."""
+    """An excluded library has no targets and no other variant depends on it; one that is not resolved is an error."""
     env = unittest.begin(ctx)
 
     vlcj = "uk.co.caprica:vlcj:4.12.1"
@@ -842,7 +921,7 @@ def _hub_leaves_out_the_excluded_artifacts_test(ctx):
     jna_platform_jpms = "net.java.dev.jna:jna-platform-jpms:5.16.0"
     filekit = "io.github.vinceglb:filekit-dialogs:0.16.0"
     jna = "net.java.dev.jna:jna:5.19.1"
-    manifest = _synthetic_manifest({
+    resolved = {
         vlcj: [_jvm_variant(vlcj, vlcj, "vlcj-4.12.1.jar", exported = ["uk.co.caprica:vlcj-natives"])],
         natives: [_jvm_variant(natives, natives, "vlcj-natives-4.12.0.jar", dependencies = ["net.java.dev.jna:jna-jpms", "net.java.dev.jna:jna-platform-jpms"])],
         jna_platform_jpms: [_jvm_variant(jna_platform_jpms, jna_platform_jpms, "jna-platform-jpms-5.16.0.jar", dependencies = ["net.java.dev.jna:jna-jpms"])],
@@ -852,10 +931,10 @@ def _hub_leaves_out_the_excluded_artifacts_test(ctx):
             _android_variant(filekit, "io.github.vinceglb:filekit-dialogs-android:0.16.0", "filekit-dialogs-android-0.16.0.aar"),
         ],
         jna: [_jvm_variant(jna, jna, "jna-5.19.1.jar")],
-    })
+    }
     excluded = ["net.java.dev.jna:jna-jpms", "net.java.dev.jna:jna-platform-jpms"]
 
-    build_file = hub_contents(_HUB, "kmp_manifest.json", manifest, False, {}, excluded).build_file
+    build_file = hub_contents(_HUB, resolved, False, {}, excluded).build_file
     _assert_contains(env, build_file, [
         """kt_jvm_import(
     name = "uk_co_caprica_vlcj_natives.jvm",
@@ -874,7 +953,7 @@ def _hub_leaves_out_the_excluded_artifacts_test(ctx):
     asserts.false(env, "jna_platform_jpms" in build_file, build_file)
 
     # Without exclusions, the metadata alone.
-    plain = hub_contents(_HUB, "kmp_manifest.json", manifest, False).build_file
+    plain = hub_contents(_HUB, resolved, False).build_file
     _assert_contains(env, plain, [
         """kt_jvm_import(
     name = "uk_co_caprica_vlcj_natives.jvm",
@@ -889,79 +968,120 @@ def _hub_leaves_out_the_excluded_artifacts_test(ctx):
 """,
     ])
 
-    # A library the manifest lacks.
-    missing = hub_contents(_HUB, "kmp_manifest.json", manifest, False, {}, ["org.example:missing"])
+    # A library that is not resolved.
+    missing = hub_contents(_HUB, resolved, False, {}, ["org.example:missing"])
     asserts.equals(env, None, missing.build_file)
     asserts.equals(
         env,
-        "kmp_maven.install(name = \"kmp_maven\"): the manifest kmp_manifest.json has no library org.example:missing, which excluded_artifacts names; " +
-        "only a library of the manifest, a dependency of an artifact of the install, can be excluded",
+        "kmp_maven.install(name = \"kmp_maven\"): its resolution has no library org.example:missing, which excluded_artifacts names; " +
+        "only a resolved library, an artifact of the install or a dependency of one, can be excluded",
         missing.error,
     )
 
     return unittest.end(env)
 
-def _unpinned_hub_fails_with_the_problem_test(ctx):
-    """The BUILD file of an unpinned hub fails with the message of the manifest problem."""
+def _resolver_runs_with_the_inputs_test(ctx):
+    """The resolver gets one option per input, its cache and the manifest to write; the credentials only when there are some."""
     env = unittest.begin(ctx)
 
-    problem = manifest_problem(_HUB, "kmp_manifest.json", None, _inputs())
-    build_file = unpinned_build_file(_HUB, problem)
-    asserts.true(env, "\nfail(%s)\n" % repr(problem) in build_file, build_file)
-    asserts.true(env, "@kmp_maven//pin" in build_file, build_file)
+    inputs = _inputs(
+        repositories = KMP_DEFAULT_REPOSITORIES + ["https://maven.example/repo?a=1&b=2"],
+        substitutions = ["org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.1.21"],
+    )
+    asserts.equals(
+        env,
+        [
+            "generate-bazel-manifest",
+            "--coordinate=org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2",
+            "--repository=https://repo1.maven.org/maven2",
+            # An argument is passed as it is, without a shell: no quoting.
+            "--repository=https://maven.example/repo?a=1&b=2",
+            "--platform=ios_arm64",
+            "--platform=linux_x64",
+            "--platform=android",
+            "--platform=jvm",
+            "--substitution=org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.1.21",
+            "--cache-dir=/home/me/.cache/rules_kotlin/bazel-kmp-resolver",
+            "--output-manifest-file=/work/installs/kmp_maven/manifest.json",
+        ],
+        resolver_arguments(inputs, "/home/me/.cache/rules_kotlin/bazel-kmp-resolver", "/work/installs/kmp_maven/manifest.json"),
+    )
+
+    # Ignored published checksums are passed after the substitutions, the credentials last.
+    ignoring = resolver_arguments(
+        _inputs(ignore_published_checksums = ["me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0"]),
+        "/cache",
+        "/work/manifest.json",
+        credentials_file = "/work/credentials.json",
+        credential_helper = "*.example.com=/usr/local/bin/helper",
+    )
+    asserts.equals(
+        env,
+        [
+            "--platform=jvm",
+            "--ignore-published-checksums=me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0",
+            "--cache-dir=/cache",
+            "--output-manifest-file=/work/manifest.json",
+            "--repository-credentials-file=/work/credentials.json",
+            "--credential-helper=*.example.com=/usr/local/bin/helper",
+        ],
+        ignoring[-6:],
+    )
+    for absent in [None, ""]:
+        arguments = resolver_arguments(_inputs(), "/cache", "/work/manifest.json", credentials_file = absent, credential_helper = absent)
+        asserts.false(env, any([argument.startswith("--repository-credentials-file") or argument.startswith("--credential-helper") for argument in arguments]), str(arguments))
 
     return unittest.end(env)
 
-def _pin_runs_the_resolver_with_the_inputs_test(ctx):
-    """@<hub>//pin runs generate-bazel-manifest with one option per input, into the workspace."""
+def _resolver_cache_is_in_the_cache_home_of_the_user_test(ctx):
+    """The cache of the resolver outlives the extension: below XDG_CACHE_HOME or ~/.cache, LOCALAPPDATA on Windows."""
     env = unittest.begin(ctx)
 
-    build_file = pin_build_file(_HUB, KMP_RESOLVER_LABEL)
-    _assert_contains(env, build_file, [
-        "load(%s, \"sh_binary\")" % repr(str(Label("@rules_shell//shell:sh_binary.bzl"))),
-        "    name = \"pin\",\n    srcs = [\"pin.sh\"],\n",
-        "    args = [\"$(rlocationpath @bazel_kmp_resolver//:bazel-kmp-resolver)\"],\n",
-        "    data = [\"@bazel_kmp_resolver//:bazel-kmp-resolver\"],\n",
-        "    deps = [%s],\n" % repr(str(Label("@bazel_tools//tools/bash/runfiles"))),
-    ])
+    asserts.equals(env, "/home/me/.cache/rules_kotlin/bazel-kmp-resolver", resolver_cache_dir("linux", {"HOME": "/home/me"}))
+    asserts.equals(env, "/Users/me/.cache/rules_kotlin/bazel-kmp-resolver", resolver_cache_dir("Mac OS X", {"HOME": "/Users/me", "XDG_CACHE_HOME": None}))
+    asserts.equals(env, "/caches/rules_kotlin/bazel-kmp-resolver", resolver_cache_dir("linux", {"HOME": "/home/me", "XDG_CACHE_HOME": "/caches"}))
+    asserts.equals(
+        env,
+        "C:\\Users\\me\\AppData\\Local/rules_kotlin/bazel-kmp-resolver",
+        resolver_cache_dir("Windows 11", {"HOME": "C:\\msys\\home\\me", "LOCALAPPDATA": "C:\\Users\\me\\AppData\\Local"}),
+    )
 
-    inputs = _inputs(substitutions = ["org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.1.21"])
-    script = pin_script(_HUB, "kmp_manifest.json", inputs)
-    asserts.true(env, script.startswith("#!/usr/bin/env bash\n"), script)
-    _assert_contains(env, script, [
-        "source \"${RUNFILES_DIR:-/dev/null}/$f\"",
-        "if [[ -z \"${BUILD_WORKSPACE_DIRECTORY:-}\" ]]; then",
-        "resolver=\"$(rlocation \"$1\")\"\nshift\n",
-        "manifest=\"$BUILD_WORKSPACE_DIRECTORY\"/kmp_manifest.json\n",
-        "cache_dir=\"${XDG_CACHE_HOME:-$HOME/.cache}/rules_kotlin/bazel-kmp-resolver\"\n",
-        """"$resolver" generate-bazel-manifest \\
-  --output-manifest-file="$manifest" \\
-  --cache-dir="$cache_dir" \\
-  --coordinate=org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2 \\
-  --repository=https://repo1.maven.org/maven2 \\
-  --platform=ios_arm64 \\
-  --platform=linux_x64 \\
-  --platform=android \\
-  --platform=jvm \\
-  --substitution=org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.1.21 \\
-  "$@"
-""",
-        "echo \"Wrote $manifest for kmp_maven.install(name = \\\"kmp_maven\\\"): commit it.\"",
-    ])
+    # Without a home, the extension falls back to its own directory.
+    asserts.equals(env, None, resolver_cache_dir("linux", {}))
+    asserts.equals(env, None, resolver_cache_dir("linux", {"HOME": "", "LOCALAPPDATA": "C:\\Users\\me\\AppData\\Local"}))
+    asserts.equals(env, None, resolver_cache_dir("windows server 2022", {"HOME": "/home/me"}))
 
-    # Words with spaces or shell characters are quoted.
-    quoted = pin_script(_HUB, "third party/kmp manifest.json", _inputs(repositories = ["https://maven.example/repo?a=1&b=2"]))
-    _assert_contains(env, quoted, [
-        "manifest=\"$BUILD_WORKSPACE_DIRECTORY\"/'third party/kmp manifest.json'\n",
-        "  '--repository=https://maven.example/repo?a=1&b=2' \\\n",
-    ])
+    return unittest.end(env)
 
-    # Ignored published checksums are passed after the substitutions, and not at all when there are none.
-    asserts.false(env, "--ignore-published-checksums" in script, script)
-    ignoring = pin_script(_HUB, "kmp_manifest.json", _inputs(ignore_published_checksums = ["me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0"]))
-    _assert_contains(env, ignoring, [
-        "  --platform=jvm \\\n  --ignore-published-checksums=me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0 \\\n  \"$@\"\n",
-    ])
+def _repository_credentials_are_the_netrc_logins_test(ctx):
+    """The repositories with a login and a password in the netrc file are the credentials of the resolver."""
+    env = unittest.begin(ctx)
+
+    asserts.equals(
+        env,
+        [{"password": "secret", "repositoryUrl": "https://maven.example/private", "username": "me"}],
+        repository_credentials({
+            "https://maven.example/private": {"login": "me", "password": "secret", "type": "basic"},
+            # A token without login is not basic authentication, which is all the file holds.
+            "https://token.example/maven": {"password": "token", "pattern": "Bearer <password>", "type": "pattern"},
+        }),
+    )
+    asserts.equals(env, [], repository_credentials({}))
+
+    return unittest.end(env)
+
+def _resolver_failure_names_the_install_and_the_error_test(ctx):
+    """A failed resolution fails the extension with the install, what it resolves and the error of the resolver."""
+    env = unittest.begin(ctx)
+
+    asserts.equals(
+        env,
+        ("kmp_maven.install(name = \"kmp_maven\"): bazel-kmp-resolver %s failed to resolve 1 artifacts for " +
+         "ios_arm64, linux_x64, android, jvm (exit code 1):\nUnable to resolve dependency org.example:nope:1") % KMP_RESOLVER_VERSION,
+        resolver_failure(_HUB, _inputs(), resolver_release(), 1, "\nUnable to resolve dependency org.example:nope:1\n"),
+    )
+    silent = resolver_failure(_HUB, _inputs(), resolver_release("0.6.0", {}), 137, " \n")
+    asserts.true(env, silent.endswith("bazel-kmp-resolver 0.6.0 failed to resolve 1 artifacts for ios_arm64, linux_x64, android, jvm (exit code 137):\nit wrote no error"), silent)
 
     return unittest.end(env)
 
@@ -970,7 +1090,7 @@ def _resolver_is_the_release_asset_of_the_host_test(ctx):
     env = unittest.begin(ctx)
 
     asserts.equals(env, struct(version = KMP_RESOLVER_VERSION, sha256 = KMP_RESOLVER_SHA256), resolver_release())
-    asserts.equals(env, struct(version = "0.5.0", sha256 = {"linux-x64": "abc"}), resolver_release("0.5.0", {"linux-x64": "abc"}))
+    asserts.equals(env, struct(version = "0.6.0", sha256 = {"linux-x64": "abc"}), resolver_release("0.6.0", {"linux-x64": "abc"}))
 
     # A tag of the pinned version keeps the checksums rules_kotlin pins for the hosts it omits.
     asserts.equals(env, dict(KMP_RESOLVER_SHA256, **{"linux-x64": "abc"}), resolver_release(KMP_RESOLVER_VERSION, {"linux-x64": "abc"}).sha256)
@@ -980,40 +1100,40 @@ def _resolver_is_the_release_asset_of_the_host_test(ctx):
     for host, sha256 in KMP_RESOLVER_SHA256.items():
         asserts.true(env, len(sha256) == 64 and all([character in "0123456789abcdef" for character in sha256.elems()]), host + ": " + sha256)
     for os_name, arch, host, sha256 in [
-        ("linux", "aarch64", "linux-arm64", "46fa847253b380e8787cbb0d2093529e63b294bfbab3d21862c6ab3d7a993790"),
-        ("linux", "amd64", "linux-x64", "133e362e7827a0c60f100e45cd4a955fb877e552e38e81cbb8992fdc0f5a4b4a"),
-        ("Mac OS X", "aarch64", "macos-arm64", "022a2f5d3049ccc1134faf52f0eff0faf7cb2258664ead386dcb0513ae46a5d8"),
-        ("mac os x", "x86_64", "macos-x64", "de51cd44afae07ce8a907ae3eb099d36bbf5d13b9e00ec7f32ad110d6a994b68"),
-        ("windows 11", "amd64", "windows-x64", "b4ce8b8f8f5f399a1e23f1be29f3457505f28d16b4e56d39c67d10a02ceba0b5"),
+        ("linux", "aarch64", "linux-arm64", "e93dd7b5458a4db117ae8cc9c4f74384f9478315e209e5bdc6957db4ec984433"),
+        ("linux", "amd64", "linux-x64", "8ea052211c632dd8dc814f1b861e837d022510f220e9459a61b6f309c1721c5b"),
+        ("Mac OS X", "aarch64", "macos-arm64", "763f7b552aebf0b17c8ecdf972914186a3c6fafbde03678bbeee9a98d198e711"),
+        ("mac os x", "x86_64", "macos-x64", "8e498251a823dd693460e5dc32d943d48f6593c5db5e67fe64587ad939e379b4"),
+        ("windows 11", "amd64", "windows-x64", "c8f7f1d1d2cf4daa675a48ed3b6b576f69515fcde7c91138bd7331e5e7469541"),
     ]:
         pinned = resolver_download(os_name, arch, resolver_release())
         asserts.equals(env, None, pinned.error)
-        asserts.equals(env, "https://github.com/avan1235/bazel-kmp-resolver/releases/download/0.4.0/" + KMP_RESOLVER_ASSETS[host], pinned.url)
+        asserts.equals(env, "https://github.com/avan1235/bazel-kmp-resolver/releases/download/0.5.0/" + KMP_RESOLVER_ASSETS[host], pinned.url)
         asserts.equals(env, sha256, pinned.sha256, host)
 
-    mac = resolver_asset("Mac OS X", "aarch64", "0.4.0")
+    mac = resolver_asset("Mac OS X", "aarch64", KMP_RESOLVER_VERSION)
     asserts.equals(env, "macos-arm64", mac.host)
-    asserts.equals(env, "https://github.com/avan1235/bazel-kmp-resolver/releases/download/0.4.0/bazel-kmp-resolver-macos-arm64", mac.url)
+    asserts.equals(env, "https://github.com/avan1235/bazel-kmp-resolver/releases/download/0.5.0/bazel-kmp-resolver-macos-arm64", mac.url)
     asserts.equals(env, "bazel-kmp-resolver", mac.executable)
-    windows = resolver_asset("windows 11", "amd64", "0.4.0")
+    windows = resolver_asset("windows 11", "amd64", KMP_RESOLVER_VERSION)
     asserts.equals(env, "bazel-kmp-resolver-windows-x64.exe", windows.file_name)
     asserts.equals(env, "bazel-kmp-resolver.exe", windows.executable)
-    asserts.equals(env, "linux-x64", resolver_asset("linux", "x86_64", "0.4.0").host)
-    asserts.equals(env, None, resolver_asset("freebsd", "amd64", "0.4.0"))
-    asserts.equals(env, None, resolver_asset("linux", "ppc64le", "0.4.0"))
+    asserts.equals(env, "linux-x64", resolver_asset("linux", "x86_64", KMP_RESOLVER_VERSION).host)
+    asserts.equals(env, None, resolver_asset("freebsd", "amd64", KMP_RESOLVER_VERSION))
+    asserts.equals(env, None, resolver_asset("linux", "ppc64le", KMP_RESOLVER_VERSION))
 
     # Another release downloads with the checksums of its tag.
-    download = resolver_download("linux", "amd64", resolver_release("0.5.0", {"linux-x64": "abc"}))
+    download = resolver_download("linux", "amd64", resolver_release("0.6.0", {"linux-x64": "abc"}))
     asserts.equals(env, None, download.error)
-    asserts.equals(env, "https://github.com/avan1235/bazel-kmp-resolver/releases/download/0.5.0/bazel-kmp-resolver-linux-x64", download.url)
+    asserts.equals(env, "https://github.com/avan1235/bazel-kmp-resolver/releases/download/0.6.0/bazel-kmp-resolver-linux-x64", download.url)
     asserts.equals(env, "abc", download.sha256)
 
     # Without the checksum of the host, the only remedy is the tag, which pins it.
-    unpinned = resolver_download("mac os x", "aarch64", resolver_release("0.5.0", {"linux-x64": "abc"}))
+    unpinned = resolver_download("mac os x", "aarch64", resolver_release("0.6.0", {"linux-x64": "abc"}))
     asserts.equals(env, None, unpinned.url)
     asserts.equals(
         env,
-        "bazel-kmp-resolver 0.5.0 has no pinned checksum for macos-arm64: add the sha256 of its asset " +
+        "bazel-kmp-resolver 0.6.0 has no pinned checksum for macos-arm64: add the sha256 of its asset " +
         "bazel-kmp-resolver-macos-arm64 to kmp_maven.resolver(version, sha256)",
         unpinned.error,
     )
@@ -1033,12 +1153,12 @@ def _resolver_is_the_release_asset_of_the_host_test(ctx):
     return unittest.end(env)
 
 def _install_attributes_are_validated_test(ctx):
-    """Malformed coordinates and substitutions, unsupported platforms and manifests of other modules are errors."""
+    """Malformed coordinates and substitutions and unsupported platforms are errors."""
     env = unittest.begin(ctx)
 
     def error(**kwargs):
         tag = _install(**kwargs)
-        return install_error(tag.name, tag.artifacts, tag.repositories, tag.platforms, tag.substitutions, tag.manifest, tag.extra_dependencies, tag.ignore_published_checksums, tag.excluded_artifacts)
+        return install_error(tag.name, tag.artifacts, tag.repositories, tag.platforms, tag.substitutions, tag.extra_dependencies, tag.ignore_published_checksums, tag.excluded_artifacts)
 
     asserts.equals(env, None, error())
     asserts.equals(env, None, error(excluded_artifacts = ["net.java.dev.jna:jna-jpms"]))
@@ -1068,7 +1188,7 @@ def _install_attributes_are_validated_test(ctx):
         "kmp_maven.install(name = \"kmp_maven\"): extra dependency 'org.example:b:1' of org.example:a is not group:artifact",
         error(extra_dependencies = {"org.example:a": ["org.example:b:1"]}),
     )
-    asserts.equals(env, None, error(substitutions = ["org.example:a=org.example:b:1"], manifest = Label("//third_party:kmp_manifest.json")))
+    asserts.equals(env, None, error(substitutions = ["org.example:a=org.example:b:1"]))
     prefix = "kmp_maven.install(name = \"kmp_maven\"): "
     asserts.equals(env, None, error(ignore_published_checksums = ["me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0"]))
     asserts.equals(
@@ -1095,12 +1215,6 @@ def _install_attributes_are_validated_test(ctx):
         prefix + "substitution 'org.example:a:1=org.example:b:1' is not group:artifact=group:artifact:version",
         error(substitutions = ["org.example:a:1=org.example:b:1"]),
     )
-    other_module = error(manifest = Label("@rules_android//rules:rules.bzl"))
-
-    # buildifier: disable=canonical-repository
-    asserts.true(env, other_module.startswith(prefix + "the manifest @@rules_android"), other_module)
-    asserts.true(env, other_module.endswith("is not a file of the root module, whose workspace the pin target writes it into"), other_module)
-    asserts.true(env, "use another one" in error(name = "bazel_kmp_resolver"))
 
     return unittest.end(env)
 
@@ -1120,13 +1234,12 @@ def _config_reads_the_root_tags_test(ctx):
                 _install(platforms = ["jvm", "linux_x64", "jvm"]),
                 _install(
                     name = "tools",
-                    manifest = Label("//tools:kmp_manifest.json"),
                     fetch_sources = True,
                     extra_dependencies = {"org.example:a": ["org.example:c", "org.example:b", "org.example:c"]},
                     excluded_artifacts = ["org.example:e", "org.example:d", "org.example:e"],
                 ),
             ],
-            resolver = [struct(version = "0.5.0", sha256 = {"macos-arm64": "abc"})],
+            resolver = [struct(version = "0.6.0", sha256 = {"macos-arm64": "abc"})],
         ),
         _module("dependency", False),
     ])
@@ -1134,12 +1247,9 @@ def _config_reads_the_root_tags_test(ctx):
     first = config.installs[0]
     asserts.equals(env, ["linux_x64", "jvm"], first.inputs.platforms)
     asserts.equals(env, [_COROUTINES], first.inputs.coordinates)
-    asserts.equals(env, "kmp_manifest.json", first.manifest_path)
-    asserts.equals(env, Label("//:kmp_manifest.json"), first.manifest)
     asserts.false(env, first.fetch_sources)
     asserts.equals(env, {}, first.extra_dependencies)
     asserts.equals(env, [], first.excluded_artifacts)
-    asserts.equals(env, "tools/kmp_manifest.json", config.installs[1].manifest_path)
     asserts.equals(env, PLATFORM_ORDER, config.installs[1].inputs.platforms)
     asserts.true(env, config.installs[1].fetch_sources)
 
@@ -1147,15 +1257,17 @@ def _config_reads_the_root_tags_test(ctx):
     asserts.equals(env, {"org.example:a": ["org.example:b", "org.example:c"]}, config.installs[1].extra_dependencies)
     asserts.equals(env, ["org.example:d", "org.example:e"], config.installs[1].excluded_artifacts)
     asserts.equals(env, [_COROUTINES], config.installs[1].inputs.coordinates)
-    asserts.equals(env, struct(version = "0.5.0", sha256 = {"macos-arm64": "abc"}), config.resolver)
+    asserts.equals(env, struct(version = "0.6.0", sha256 = {"macos-arm64": "abc"}), config.resolver)
 
     return unittest.end(env)
 
 platforms_follow_the_manifest_order_test = unittest.make(_platforms_follow_the_manifest_order_test)
-inputs_are_normalized_as_the_inputs_hash_test = unittest.make(_inputs_are_normalized_as_the_inputs_hash_test)
-pinned_manifest_has_no_problem_test = unittest.make(_pinned_manifest_has_no_problem_test)
-stale_manifest_names_the_field_test = unittest.make(_stale_manifest_names_the_field_test)
-unusable_manifest_tells_to_pin_test = unittest.make(_unusable_manifest_tells_to_pin_test)
+inputs_are_normalized_test = unittest.make(_inputs_are_normalized_test)
+manifest_libraries_are_the_variants_without_null_test = unittest.make(_manifest_libraries_are_the_variants_without_null_test)
+facts_record_what_the_libraries_are_resolved_from_test = unittest.make(_facts_record_what_the_libraries_are_resolved_from_test)
+facts_are_reused_for_the_same_inputs_and_resolver_test = unittest.make(_facts_are_reused_for_the_same_inputs_and_resolver_test)
+facts_of_other_inputs_or_another_resolver_are_resolved_again_test = unittest.make(_facts_of_other_inputs_or_another_resolver_are_resolved_again_test)
+facts_merged_from_two_resolutions_are_resolved_again_test = unittest.make(_facts_merged_from_two_resolutions_are_resolved_again_test)
 names_test = unittest.make(_names_test)
 libraries_merge_versions_and_skip_wasm_test = unittest.make(_libraries_merge_versions_and_skip_wasm_test)
 libraries_naming_the_same_target_fail_test = unittest.make(_libraries_naming_the_same_target_fail_test)
@@ -1168,8 +1280,10 @@ hub_redirects_the_variants_without_artifact_test = unittest.make(_hub_redirects_
 hub_aar_exports_the_targets_of_a_redirect_test = unittest.make(_hub_aar_exports_the_targets_of_a_redirect_test)
 hub_adds_the_extra_dependencies_test = unittest.make(_hub_adds_the_extra_dependencies_test)
 hub_leaves_out_the_excluded_artifacts_test = unittest.make(_hub_leaves_out_the_excluded_artifacts_test)
-unpinned_hub_fails_with_the_problem_test = unittest.make(_unpinned_hub_fails_with_the_problem_test)
-pin_runs_the_resolver_with_the_inputs_test = unittest.make(_pin_runs_the_resolver_with_the_inputs_test)
+resolver_runs_with_the_inputs_test = unittest.make(_resolver_runs_with_the_inputs_test)
+resolver_cache_is_in_the_cache_home_of_the_user_test = unittest.make(_resolver_cache_is_in_the_cache_home_of_the_user_test)
+repository_credentials_are_the_netrc_logins_test = unittest.make(_repository_credentials_are_the_netrc_logins_test)
+resolver_failure_names_the_install_and_the_error_test = unittest.make(_resolver_failure_names_the_install_and_the_error_test)
 resolver_is_the_release_asset_of_the_host_test = unittest.make(_resolver_is_the_release_asset_of_the_host_test)
 install_attributes_are_validated_test = unittest.make(_install_attributes_are_validated_test)
 config_reads_the_root_tags_test = unittest.make(_config_reads_the_root_tags_test)
@@ -1178,10 +1292,12 @@ def kmp_maven_test_suite(name):
     unittest.suite(
         name,
         platforms_follow_the_manifest_order_test,
-        inputs_are_normalized_as_the_inputs_hash_test,
-        pinned_manifest_has_no_problem_test,
-        stale_manifest_names_the_field_test,
-        unusable_manifest_tells_to_pin_test,
+        inputs_are_normalized_test,
+        manifest_libraries_are_the_variants_without_null_test,
+        facts_record_what_the_libraries_are_resolved_from_test,
+        facts_are_reused_for_the_same_inputs_and_resolver_test,
+        facts_of_other_inputs_or_another_resolver_are_resolved_again_test,
+        facts_merged_from_two_resolutions_are_resolved_again_test,
         names_test,
         libraries_merge_versions_and_skip_wasm_test,
         libraries_naming_the_same_target_fail_test,
@@ -1194,8 +1310,10 @@ def kmp_maven_test_suite(name):
         hub_aar_exports_the_targets_of_a_redirect_test,
         hub_adds_the_extra_dependencies_test,
         hub_leaves_out_the_excluded_artifacts_test,
-        unpinned_hub_fails_with_the_problem_test,
-        pin_runs_the_resolver_with_the_inputs_test,
+        resolver_runs_with_the_inputs_test,
+        resolver_cache_is_in_the_cache_home_of_the_user_test,
+        repository_credentials_are_the_netrc_logins_test,
+        resolver_failure_names_the_install_and_the_error_test,
         resolver_is_the_release_asset_of_the_host_test,
         install_attributes_are_validated_test,
         config_reads_the_root_tags_test,

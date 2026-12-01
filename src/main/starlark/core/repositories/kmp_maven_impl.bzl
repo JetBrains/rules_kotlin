@@ -1,8 +1,9 @@
-"""The pure part of the kmp_maven module extension (kmp_maven.bzl): inputs, manifest, names and generated files.
+"""The pure part of the kmp_maven module extension (kmp_maven.bzl): inputs, facts, names and generated files.
 
-The extension generates the repositories of an install from its manifest, which bazel-kmp-resolver
-(https://github.com/JetBrains/bazel-kmp-resolver) writes with schema version 2, the contract of its
-docs/manifest.md, without resolving anything itself (see kmp_maven.bzl for what it creates).
+The extension generates the repositories of an install from its resolved libraries, the `libraries`
+of the manifest bazel-kmp-resolver (https://github.com/JetBrains/bazel-kmp-resolver) writes, the
+contract of its docs/manifest.md. It keeps them as facts in MODULE.bazel.lock and runs the resolver
+only when the lockfile has none for the inputs of the install (see kmp_maven.bzl).
 
 These functions take no repository or module context, so //src/test/starlark:kmp_maven_tests
 tests them against an excerpt of a manifest of the resolver.
@@ -24,18 +25,17 @@ _UNSUPPORTED_PLATFORMS = {
 
 KMP_DEFAULT_REPOSITORIES = ["https://repo1.maven.org/maven2"]
 
-MANIFEST_SCHEMA_VERSION = 2
-
-# The release of bazel-kmp-resolver the pin targets run, the first one with generate-bazel-manifest
-# and the konan platforms, and the sha256 of its asset of each host, as its release page publishes
-# them. kmp_maven.resolver(version, sha256) pins another release.
-KMP_RESOLVER_VERSION = "0.4.0"
+# The release of bazel-kmp-resolver the extension runs, the first one whose manifests are the
+# resolved libraries alone, and the sha256 of its asset of each host, as its release page publishes
+# them. rules_kotlin and the resolver are upgraded together: the manifest has no schema version, and
+# the facts record the release that resolved them. kmp_maven.resolver(version, sha256) pins another one.
+KMP_RESOLVER_VERSION = "0.5.0"
 KMP_RESOLVER_SHA256 = {
-    "linux-arm64": "46fa847253b380e8787cbb0d2093529e63b294bfbab3d21862c6ab3d7a993790",
-    "linux-x64": "133e362e7827a0c60f100e45cd4a955fb877e552e38e81cbb8992fdc0f5a4b4a",
-    "macos-arm64": "022a2f5d3049ccc1134faf52f0eff0faf7cb2258664ead386dcb0513ae46a5d8",
-    "macos-x64": "de51cd44afae07ce8a907ae3eb099d36bbf5d13b9e00ec7f32ad110d6a994b68",
-    "windows-x64": "b4ce8b8f8f5f399a1e23f1be29f3457505f28d16b4e56d39c67d10a02ceba0b5",
+    "linux-arm64": "e93dd7b5458a4db117ae8cc9c4f74384f9478315e209e5bdc6957db4ec984433",
+    "linux-x64": "8ea052211c632dd8dc814f1b861e837d022510f220e9459a61b6f309c1721c5b",
+    "macos-arm64": "763f7b552aebf0b17c8ecdf972914186a3c6fafbde03678bbeee9a98d198e711",
+    "macos-x64": "8e498251a823dd693460e5dc32d943d48f6593c5db5e67fe64587ad939e379b4",
+    "windows-x64": "c8f7f1d1d2cf4daa675a48ed3b6b576f69515fcde7c91138bd7331e5e7469541",
 }
 
 # The release asset of each host, by the keys of KMP_RESOLVER_SHA256.
@@ -48,15 +48,13 @@ KMP_RESOLVER_ASSETS = {
 }
 KMP_RESOLVER_URL = "https://github.com/avan1235/bazel-kmp-resolver/releases/download/{version}/{asset}"
 
-# The repository of the resolver binary, which the extension declares once, and its target.
-KMP_RESOLVER_REPOSITORY = "bazel_kmp_resolver"
-KMP_RESOLVER_LABEL = "@%s//:bazel-kmp-resolver" % KMP_RESOLVER_REPOSITORY
+# The directory of the cache of the resolver, below the cache home of the user.
+_RESOLVER_CACHE = "rules_kotlin/bazel-kmp-resolver"
 
 # The generated BUILD files load and select by canonical label, which resolves in any repository.
 _JVM_BZL = str(Label("//kotlin:jvm.bzl"))
 _NATIVE_BZL = str(Label("//kotlin:native.bzl"))
 _ANDROID_BZL = str(Label("@rules_android//rules:rules.bzl"))
-_SH_BINARY_BZL = str(Label("@rules_shell//shell:sh_binary.bzl"))
 
 # The kinds of target of a hub by the .bzl file they load from, in the order of the load statements,
 # each loaded when the hub has a target of the kind.
@@ -65,15 +63,11 @@ _LOADS = [
     (_JVM_BZL, ["kt_jvm_import", "kt_jvm_library"]),
     (_NATIVE_BZL, ["kt_klib_import"]),
 ]
-_BASH_RUNFILES = str(Label("@bazel_tools//tools/bash/runfiles"))
 _NATIVE = str(Label("//kotlin/native/platforms:native"))
 _ANDROID = str(Label("//kotlin/settings:android"))
 _DEFAULT = "//conditions:default"
 
 _ALPHANUMERICS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-
-# The characters of a shell word that needs no quotes.
-_SHELL_SAFE = _ALPHANUMERICS + "@%+=:,./-_"
 
 def _native_setting(konan_target):
     return str(Label("//kotlin/native/platforms:native_" + konan_target))
@@ -128,18 +122,7 @@ def module_repository_name(hub, variant_id):
     """
     return hub + "__" + library_target_name(variant_id)
 
-def workspace_path(label):
-    """The path of a file of the root module in its workspace.
-
-    Args:
-      label: the Label of the file.
-
-    Returns:
-      The path, e.g. `kmp_manifest.json` for //:kmp_manifest.json.
-    """
-    return label.package + "/" + label.name if label.package else label.name
-
-def install_error(name, artifacts, repositories, platforms, substitutions, manifest, extra_dependencies = {}, ignore_published_checksums = [], excluded_artifacts = []):
+def install_error(name, artifacts, repositories, platforms, substitutions, extra_dependencies = {}, ignore_published_checksums = [], excluded_artifacts = []):
     """The error of the attributes of a kmp_maven.install tag, or None when they are valid.
 
     Args:
@@ -148,7 +131,6 @@ def install_error(name, artifacts, repositories, platforms, substitutions, manif
       repositories: its Maven repositories.
       platforms: its platforms.
       substitutions: its substitutions.
-      manifest: the Label of its manifest.
       extra_dependencies: its extra dependencies, `{"group:artifact": ["group:artifact", ...]}`.
       ignore_published_checksums: the libraries whose published checksums are ignored, `group:artifact:version`.
       excluded_artifacts: the libraries the hub leaves out, `group:artifact`.
@@ -157,8 +139,6 @@ def install_error(name, artifacts, repositories, platforms, substitutions, manif
       The message of the error, or None.
     """
     prefix = "kmp_maven.install(name = \"%s\"): " % name
-    if name == KMP_RESOLVER_REPOSITORY:
-        return prefix + "the name is the one of the repository of the resolver; use another one"
     if not artifacts:
         return prefix + "it declares no artifacts"
     for artifact in artifacts:
@@ -197,12 +177,15 @@ def install_error(name, artifacts, repositories, platforms, substitutions, manif
         for dependencies in extra_dependencies.values():
             if library in dependencies:
                 return prefix + "the library '%s' is excluded, yet extra_dependencies names it" % library
-    if manifest.repo_name:
-        return prefix + "the manifest %s is not a file of the root module, whose workspace the pin target writes it into" % manifest
     return None
 
 def normalized_inputs(artifacts, repositories, platforms, substitutions, ignore_published_checksums = []):
-    """The resolution inputs of an install, normalized as the resolver records them in the header of a manifest.
+    """The resolution inputs of an install, normalized so that the installs resolving the same libraries have equal inputs.
+
+    A resolution depends neither on the order of the artifacts, platforms, substitutions and ignored
+    checksums nor on their duplicates, while the order of the repositories is the order artifacts
+    are looked up in. The attributes applied when the hub is generated (extra_dependencies,
+    excluded_artifacts, fetch_sources) are no inputs: changing them resolves nothing.
 
     Args:
       artifacts: the Maven coordinates.
@@ -230,7 +213,7 @@ def normalized_inputs(artifacts, repositories, platforms, substitutions, ignore_
     )
 
 def resolver_release(version = None, sha256 = {}):
-    """The release of bazel-kmp-resolver the pin targets run.
+    """The release of bazel-kmp-resolver the extension runs to resolve an install.
 
     Args:
       version: the version of the kmp_maven.resolver tag, or None without tag.
@@ -248,16 +231,16 @@ def resolver_release(version = None, sha256 = {}):
 def collect_kmp_maven_config(modules):
     """Collects the install and resolver tags of the kmp_maven extension.
 
-    Only the root module may declare the tags, as the pin targets write the manifests into its
-    workspace: each install name once, and the resolver tag at most once.
+    Only the root module may declare the tags, as its MODULE.bazel.lock is the one that keeps the
+    resolved libraries: each install name once, and the resolver tag at most once.
 
     Args:
       modules: the modules of the module extension context.
 
     Returns:
-      struct(installs, resolver): the installs in their order, each a struct(name, inputs, manifest,
-      manifest_path, fetch_sources, extra_dependencies, excluded_artifacts) with the normalized
-      inputs, and the resolver release (see resolver_release).
+      struct(installs, resolver): the installs in their order, each a struct(name, inputs,
+      fetch_sources, extra_dependencies, excluded_artifacts) with the normalized inputs, and the
+      resolver release (see resolver_release).
     """
     installs = []
     names = {}
@@ -272,14 +255,12 @@ def collect_kmp_maven_config(modules):
             extra_dependencies = getattr(tag, "extra_dependencies", {})
             ignore_published_checksums = getattr(tag, "ignore_published_checksums", [])
             excluded_artifacts = getattr(tag, "excluded_artifacts", [])
-            error = install_error(tag.name, tag.artifacts, tag.repositories, tag.platforms, tag.substitutions, tag.manifest, extra_dependencies, ignore_published_checksums, excluded_artifacts)
+            error = install_error(tag.name, tag.artifacts, tag.repositories, tag.platforms, tag.substitutions, extra_dependencies, ignore_published_checksums, excluded_artifacts)
             if error:
                 fail(error)
             installs.append(struct(
                 name = tag.name,
                 inputs = normalized_inputs(tag.artifacts, tag.repositories, tag.platforms, tag.substitutions, ignore_published_checksums),
-                manifest = tag.manifest,
-                manifest_path = workspace_path(tag.manifest),
                 fetch_sources = tag.fetch_sources,
                 extra_dependencies = {library: sorted(_unique(dependencies)) for library, dependencies in extra_dependencies.items()},
                 excluded_artifacts = sorted(_unique(excluded_artifacts)),
@@ -298,79 +279,125 @@ def collect_kmp_maven_config(modules):
         return struct(installs = installs, resolver = resolver_release())
     return struct(installs = installs, resolver = resolver_release(resolver_tag.version, resolver_tag.sha256))
 
-def decode_manifest(content):
-    """Decodes the content of a manifest file.
+def _fact_inputs(inputs):
+    """The normalized inputs of an install as a fact records them, named after the attributes of kmp_maven.install."""
+    return {
+        "artifacts": inputs.coordinates,
+        "ignore_published_checksums": inputs.ignored_published_checksums,
+        "platforms": inputs.platforms,
+        "repositories": inputs.repositories,
+        "substitutions": inputs.substitutions,
+    }
+
+def _library_fact(hub, library_id):
+    """The key of the fact of a library of an install. The name of an install, a repository name, has no space."""
+    return "%s %s" % (hub, library_id)
+
+def _digest(libraries):
+    """A digest of resolved libraries: json.encode writes dicts in key order, so equal libraries have equal digests."""
+    return hash(json.encode(libraries))
+
+def _without_nulls(value):
+    """A copy of a decoded JSON value without the None values of its dicts, at any depth."""
+    result = [None]
+    pending = [(result, 0, value)]
+
+    # Starlark has no recursion: each container is copied when it is taken from the list.
+    for _ in range(1 << 30):
+        if not pending:
+            break
+        parent, key, node = pending.pop()
+        if type(node) == "dict":
+            copy = {name: None for name, item in node.items() if item != None}
+            pending.extend([(copy, name, node[name]) for name in copy])
+        elif type(node) == "list":
+            copy = [None] * len(node)
+            pending.extend([(copy, index, item) for index, item in enumerate(node)])
+        else:
+            copy = node
+        parent[key] = copy
+    return result[0]
+
+def manifest_libraries(manifest):
+    """The resolved libraries of a manifest of the resolver, as the extension keeps and reads them.
 
     Args:
-      content: the content of the file, "" when it is missing.
+      manifest: the decoded manifest, `{"libraries": {<library ID>: {"id", "variants"}}}`.
 
     Returns:
-      None for an empty file, the decoded JSON value otherwise, and False when it is not JSON.
+      A dict of library ID to its variants, without the None values Bazel drops from the facts it
+      stores: a fact with one would differ from the stored one forever. The resolver rules_kotlin
+      pins writes none.
     """
-    if not content.strip():
-        return None
-    return json.decode(content, default = False)
+    return {
+        library_id: _without_nulls(library.get("variants", []))
+        for library_id, library in manifest.get("libraries", {}).items()
+    }
 
-def manifest_problem(hub, manifest_path, manifest, inputs):
-    """What makes the manifest of an install unusable, or None when it is pinned for the inputs of the install.
+def install_facts(hub, inputs, resolver, libraries):
+    """The facts of an install, which MODULE.bazel.lock keeps: its resolved libraries, with what they are resolved from.
 
-    The resolver records the normalized inputs of a manifest in its header, so a manifest is stale
-    when one of them differs from those of the install. Comparing them needs no resolver, and the
-    inputsHash of the manifest, a SHA-256 digest, is not computable in Starlark.
+    Bazel limits the depth of a fact, which a whole resolution exceeds, so an install has a fact
+    per library, its variants, next to the fact named after the install: the inputs, the resolver
+    version, the IDs of the libraries and a digest of them. A lockfile then reads and merges as a
+    list of libraries, and the digest tells a resolution from what a merge of two leaves behind.
+
+    The facts hold strings, numbers, lists and dicts, and nothing of the host or of the user: no
+    path, no credentials. So a lockfile written on one machine serves every checkout.
 
     Args:
       hub: the name of the install.
-      manifest_path: the path of the manifest in the workspace.
-      manifest: the decoded manifest (see decode_manifest).
       inputs: the normalized inputs of the install (see normalized_inputs).
+      resolver: the version of the resolver release that resolved them.
+      libraries: the resolved libraries (see manifest_libraries).
 
     Returns:
-      The message, which tells how to pin the manifest, or None.
+      A dict of fact key to fact: `{<hub>: {"resolver", "inputs", "libraries", "digest"},
+      "<hub> <library ID>": [<variant>, ...], ...}`.
     """
-    pin = "bazel run @%s//pin" % hub
-    if manifest == None:
-        return "@%s: the manifest %s is empty or missing; run '%s' to resolve %d artifacts for %s, then commit it" % (
-            hub,
-            manifest_path,
-            pin,
-            len(inputs.coordinates),
-            ", ".join(inputs.platforms),
-        )
-    if type(manifest) != "dict":
-        return "@%s: the manifest %s is not a JSON object, as the manifests of bazel-kmp-resolver are; run '%s' and commit it" % (
-            hub,
-            manifest_path,
-            pin,
-        )
-    version = manifest.get("schemaVersion")
-    if version != MANIFEST_SCHEMA_VERSION:
-        return "@%s: the manifest %s has schemaVersion %s; rules_kotlin reads version %d: run '%s' and commit it" % (
-            hub,
-            manifest_path,
-            version,
-            MANIFEST_SCHEMA_VERSION,
-            pin,
-        )
-    for field, declared, default in [
-        ("askedPlatforms", inputs.platforms, None),
-        ("askedCoordinates", inputs.coordinates, None),
-        ("askedRepositories", inputs.repositories, None),
-        ("askedSubstitutions", inputs.substitutions, None),
-        # the resolver leaves the field out of the manifests ignoring no published checksum
-        ("askedIgnoredPublishedChecksums", inputs.ignored_published_checksums, []),
-    ]:
-        recorded = manifest.get(field, default)
-        if recorded != declared:
-            return "@%s: the manifest %s is stale: its %s is %s, but kmp_maven.install(name = \"%s\") declares %s; run '%s' and commit it" % (
-                hub,
-                manifest_path,
-                field,
-                json.encode(recorded),
-                hub,
-                json.encode(declared),
-                pin,
-            )
-    return None
+    facts = {
+        hub: {
+            "digest": _digest(libraries),
+            "inputs": _fact_inputs(inputs),
+            "libraries": sorted(libraries.keys()),
+            "resolver": resolver,
+        },
+    }
+    for library_id, variants in libraries.items():
+        facts[_library_fact(hub, library_id)] = variants
+    return facts
+
+def reusable_libraries(fact_of, hub, inputs, resolver):
+    """The libraries of the facts of an install when they are resolved from its inputs by its resolver release.
+
+    Otherwise the install has to be resolved: its facts are missing, the inputs or the resolver
+    release changed since, or the libraries are not the ones that were resolved, as after a merge
+    of two lockfiles. A new release may resolve the same inputs differently, and rules_kotlin
+    reads the manifests of the release it pins, so the version is part of what the facts are valid
+    for.
+
+    Args:
+      fact_of: a function of a fact key that returns the fact of the lockfile, None without one:
+        `module_ctx.facts.get`.
+      hub: the name of the install.
+      inputs: the normalized inputs of the install (see normalized_inputs).
+      resolver: the version of the resolver release of the extension.
+
+    Returns:
+      The resolved libraries (see manifest_libraries), or None.
+    """
+    install = fact_of(hub)
+    if type(install) != "dict" or install.get("resolver") != resolver or install.get("inputs") != _fact_inputs(inputs):
+        return None
+    if type(install.get("libraries")) != "list":
+        return None
+    libraries = {}
+    for library_id in install["libraries"]:
+        variants = fact_of(_library_fact(hub, library_id))
+        if type(variants) != "list":
+            return None
+        libraries[library_id] = variants
+    return libraries if _digest(libraries) == install.get("digest") else None
 
 def _platform(variant):
     """The platform of a variant: its konan target, android or jvm; None for a platform rules_kotlin does not support."""
@@ -378,32 +405,32 @@ def _platform(variant):
     platform = variant.get("platform") if kind in ("klib", "redirect") else kind
     return platform if platform in PLATFORM_ORDER else None
 
-def manifest_libraries(manifest):
-    """The libraries of a manifest, by the name of their targets.
+def resolved_libraries(libraries):
+    """The resolved libraries of an install, by the name of their targets.
 
     The variants of a library are the ones of the platforms rules_kotlin supports: the `wasm_js`
     ones are left out. The versions of a group:artifact are one library, as each platform is
     resolved once, so a group:artifact has at most one variant per platform.
 
     Args:
-      manifest: the decoded manifest.
+      libraries: the resolved libraries, their variants by library ID (see manifest_libraries).
 
     Returns:
       struct(libraries, error): a dict of target name to struct(name, group_artifact, ids,
       variants), the variants a dict of platform to variant in platform order; and the message of
       two libraries naming the same targets or having a variant of the same platform, or None.
     """
-    libraries = {}
-    for library_id in sorted(manifest.get("libraries", {}).keys()):
-        variants = [variant for variant in manifest["libraries"][library_id].get("variants", []) if _platform(variant)]
+    by_name = {}
+    for library_id in sorted(libraries.keys()):
+        variants = [variant for variant in libraries[library_id] if _platform(variant)]
         if not variants:
             continue
         group_artifact = library_id.rpartition(":")[0]
         name = library_target_name(group_artifact)
-        library = libraries.get(name)
+        library = by_name.get(name)
         if library == None:
             library = struct(name = name, group_artifact = group_artifact, ids = [], variants = {})
-            libraries[name] = library
+            by_name[name] = library
         elif library.group_artifact != group_artifact:
             return struct(libraries = {}, error = "libraries %s and %s both name the target %s" % (library.ids[0], library_id, name))
         library.ids.append(library_id)
@@ -415,11 +442,11 @@ def manifest_libraries(manifest):
                     error = "libraries %s and %s both have a variant for %s" % (library.ids[0], library_id, platform),
                 )
             library.variants[platform] = variant
-    for library in libraries.values():
+    for library in by_name.values():
         ordered = {platform: library.variants[platform] for platform in PLATFORM_ORDER if platform in library.variants}
         library.variants.clear()
         library.variants.update(ordered)
-    return struct(libraries = libraries, error = None)
+    return struct(libraries = by_name, error = None)
 
 def _file_name(artifact):
     """The name of the file of a Maven artifact, the last segment of its URLs."""
@@ -440,12 +467,12 @@ def _variant_artifacts(variant, fetch_sources):
         artifacts.append(variant["sourceJar"])
     return artifacts
 
-def module_repositories(hub, manifest, fetch_sources):
-    """The repositories of the Maven modules of a manifest, with the files each downloads.
+def module_repositories(hub, libraries, fetch_sources):
+    """The repositories of the Maven modules of the resolved libraries of an install, with the files each downloads.
 
     Args:
       hub: the name of the install.
-      manifest: the decoded manifest.
+      libraries: the resolved libraries (see manifest_libraries).
       fetch_sources: whether the sources jars are downloaded too.
 
     Returns:
@@ -456,7 +483,7 @@ def module_repositories(hub, manifest, fetch_sources):
       variant has no file, so a module of redirects alone has no repository.
     """
     repositories = {}
-    for library in manifest_libraries(manifest).libraries.values():
+    for library in resolved_libraries(libraries).libraries.values():
         for variant in library.variants.values():
             artifacts = _variant_artifacts(variant, fetch_sources)
             if not artifacts:
@@ -621,7 +648,7 @@ def _library_targets(hub, library, variant_of, fetch_sources, extra_dependencies
             native,
             [(_native_setting(target), ":" + variant_target_name(library.name, target)) for target in konan_targets],
             ("%s has no klib for the konan target of this Kotlin/Native target: %s. Add the target to the platforms " +
-             "of the install and run 'bazel run @%s//pin', if the library publishes it.") % (library.group_artifact, resolved, hub),
+             "of the install, if the library publishes it.") % (library.group_artifact, resolved),
         )))
     if "android" in library.variants:
         branches.append((_ANDROID, ":" + variant_target_name(library.name, "android")))
@@ -637,8 +664,8 @@ def _library_targets(hub, library, variant_of, fetch_sources, extra_dependencies
     )))
     return targets
 
-def hub_contents(hub, manifest_path, manifest, fetch_sources, extra_dependencies = {}, excluded_artifacts = []):
-    """The BUILD file of the hub repository of an install whose manifest is pinned, or why there is none.
+def hub_contents(hub, libraries, fetch_sources, extra_dependencies = {}, excluded_artifacts = []):
+    """The BUILD file of the hub repository of an install, from its resolved libraries, or why there is none.
 
     Per library `<lib>`, from its variants (the targets of the variants are `<lib>.<platform>`, see
     variant_target_name):
@@ -660,28 +687,27 @@ def hub_contents(hub, manifest_path, manifest, fetch_sources, extra_dependencies
     A dependency of a variant is the target of the same platform of its library: the exported ones
     are the exports of the import, and also its deps for the JVM and Android imports. The extra
     dependencies of a library, the ones its metadata omits, are deps of each of its variants as the
-    dependencies of the metadata are; they must be libraries of the manifest.
+    dependencies of the metadata are; they must be resolved libraries.
 
     An excluded library has no targets, and the variants of the other libraries have no dep on it
     (the `exclude` of a Gradle configuration): e.g. the `jna-jpms` the natives of vlcj depend on,
     which carries the packages of the `jna` another library depends on. Its own dependencies go
-    with it, unless another library depends on them; it must be a library of the manifest.
+    with it, unless another library depends on them; it must be a resolved library.
 
     Args:
       hub: the name of the install.
-      manifest_path: the path of the manifest in the workspace.
-      manifest: the decoded manifest, pinned for the inputs of the install (see manifest_problem).
+      libraries: the resolved libraries of the install (see manifest_libraries).
       fetch_sources: whether the sources jars are the srcjar of the JVM and Android imports.
       extra_dependencies: the extra dependencies of the install, `{"group:artifact": ["group:artifact", ...]}`.
       excluded_artifacts: the libraries the hub leaves out, `group:artifact` each.
 
     Returns:
       struct(build_file, error): the content of the BUILD file, or the message of two libraries
-      naming the same target, or of an extra dependency or an exclusion naming a library the
-      manifest lacks.
+      naming the same target, or of an extra dependency or an exclusion naming a library that is
+      not resolved.
     """
-    prefix = "kmp_maven.install(name = \"%s\"): the manifest %s has " % (hub, manifest_path)
-    collected = manifest_libraries(manifest)
+    prefix = "kmp_maven.install(name = \"%s\"): its resolution has " % hub
+    collected = resolved_libraries(libraries)
     if collected.error:
         return struct(build_file = None, error = prefix + collected.error)
     libraries = dict(collected.libraries)
@@ -690,7 +716,7 @@ def hub_contents(hub, manifest_path, manifest, fetch_sources, extra_dependencies
         if name not in libraries:
             return struct(
                 build_file = None,
-                error = prefix + "no library %s, which excluded_artifacts names; only a library of the manifest, a dependency of an artifact of the install, can be excluded" % group_artifact,
+                error = prefix + "no library %s, which excluded_artifacts names; only a resolved library, an artifact of the install or a dependency of one, can be excluded" % group_artifact,
             )
         libraries.pop(name)
 
@@ -703,7 +729,7 @@ def hub_contents(hub, manifest_path, manifest, fetch_sources, extra_dependencies
             if library_target_name(coordinate) not in libraries:
                 return struct(
                     build_file = None,
-                    error = prefix + "no library %s, which extra_dependencies names; add it to the artifacts of the install and run 'bazel run @%s//pin'" % (coordinate, hub),
+                    error = prefix + "no library %s, which extra_dependencies names; add it to the artifacts of the install" % coordinate,
                 )
         extra_of[library_target_name(group_artifact)] = dependencies
 
@@ -725,7 +751,7 @@ def hub_contents(hub, manifest_path, manifest, fetch_sources, extra_dependencies
         sections.append("\n".join(texts[:2]) + "".join(["\n\n" + text for text in texts[2:]]))
 
     lines = [
-        "# The libraries of kmp_maven.install(name = \"%s\"), from the manifest %s. Generated by rules_kotlin." % (hub, manifest_path),
+        "# The libraries of kmp_maven.install(name = \"%s\"), as MODULE.bazel.lock keeps them. Generated by rules_kotlin." % hub,
     ]
     for bzl, bzl_kinds in _LOADS:
         loaded = [kind for kind in bzl_kinds if kind in kinds]
@@ -737,149 +763,120 @@ def hub_contents(hub, manifest_path, manifest, fetch_sources, extra_dependencies
         error = None,
     )
 
-def hub_build_file(hub, manifest_path, manifest, fetch_sources, extra_dependencies = {}, excluded_artifacts = []):
-    """The BUILD file of the hub repository of an install whose manifest is pinned (see hub_contents).
+def hub_build_file(hub, libraries, fetch_sources, extra_dependencies = {}, excluded_artifacts = []):
+    """The BUILD file of the hub repository of an install, from its resolved libraries (see hub_contents).
 
     Args:
       hub: the name of the install.
-      manifest_path: the path of the manifest in the workspace.
-      manifest: the decoded manifest, pinned for the inputs of the install (see manifest_problem).
+      libraries: the resolved libraries of the install (see manifest_libraries).
       fetch_sources: whether the sources jars are the srcjar of the JVM and Android imports.
       extra_dependencies: the extra dependencies of the install (see hub_contents).
       excluded_artifacts: the libraries the hub leaves out (see hub_contents).
 
     Returns:
       The content of the BUILD file. Fails when two libraries name the same target, or when an extra
-      dependency or an exclusion names a library the manifest lacks.
+      dependency or an exclusion names a library that is not resolved.
     """
-    contents = hub_contents(hub, manifest_path, manifest, fetch_sources, extra_dependencies, excluded_artifacts)
+    contents = hub_contents(hub, libraries, fetch_sources, extra_dependencies, excluded_artifacts)
     if contents.error:
         fail(contents.error)
     return contents.build_file
 
-def unpinned_build_file(hub, problem):
-    """The BUILD file of the hub repository of an install whose manifest is not pinned: it fails with the problem.
+def resolver_arguments(inputs, cache_dir, output, credentials_file = None, credential_helper = None):
+    """The arguments of `bazel-kmp-resolver` resolving the inputs of an install into a manifest.
 
     Args:
-      hub: the name of the install.
-      problem: the message of manifest_problem.
-
-    Returns:
-      The content of the BUILD file.
-    """
-    return "\n".join([
-        "# kmp_maven.install(name = \"%s\") has no manifest pinned for its inputs: its targets fail with how to pin" % hub,
-        "# it, which @%s//pin does. Generated by rules_kotlin." % hub,
-        "fail(%s)" % repr(problem),
-        "",
-    ])
-
-def pin_build_file(hub, resolver):
-    """The BUILD file of `@<hub>//pin`, the sh_binary pinning the manifest of the install.
-
-    Args:
-      hub: the name of the install.
-      resolver: the label of the resolver binary.
-
-    Returns:
-      The content of the BUILD file.
-    """
-    return "\n".join([
-        "# bazel run @%s//pin: pins the manifest of the install with bazel-kmp-resolver. Generated by rules_kotlin." % hub,
-        "load(%s, \"sh_binary\")" % repr(_SH_BINARY_BZL),
-        "",
-        "sh_binary(",
-        "    name = \"pin\",",
-        "    srcs = [\"pin.sh\"],",
-        "    args = [%s]," % repr("$(rlocationpath %s)" % resolver),
-        "    data = [%s]," % repr(resolver),
-        "    deps = [%s]," % repr(_BASH_RUNFILES),
-        ")",
-        "",
-    ])
-
-_PIN_SCRIPT = """\
-#!/usr/bin/env bash
-# Pins the manifest of kmp_maven.install(name = "%{hub}"): resolves its artifacts with
-# bazel-kmp-resolver and writes %{manifest_path} into the workspace. Generated by rules_kotlin.
-# Usage: bazel run @%{hub}//pin [-- <more options of generate-bazel-manifest>]
-
-# --- begin runfiles.bash initialization v3 ---
-# Copy-pasted from the Bazel Bash runfiles library v3.
-set -uo pipefail; set +e; f=bazel_tools/tools/bash/runfiles/runfiles.bash
-# shellcheck disable=SC1090
-source "${RUNFILES_DIR:-/dev/null}/$f" 2>/dev/null || \\
-  source "$(grep -sm1 "^$f " "${RUNFILES_MANIFEST_FILE:-/dev/null}" | cut -f2- -d' ')" 2>/dev/null || \\
-  source "$0.runfiles/$f" 2>/dev/null || \\
-  source "$(grep -sm1 "^$f " "$0.runfiles_manifest" | cut -f2- -d' ')" 2>/dev/null || \\
-  source "$(grep -sm1 "^$f " "$0.exe.runfiles_manifest" | cut -f2- -d' ')" 2>/dev/null || \\
-  { echo>&2 "ERROR: cannot find $f"; exit 1; }; f=; set -e
-# --- end runfiles.bash initialization v3 ---
-
-set -euo pipefail
-
-if [[ -z "${BUILD_WORKSPACE_DIRECTORY:-}" ]]; then
-  echo >&2 "ERROR: run 'bazel run @%{hub}//pin', which writes the manifest into the workspace"
-  exit 1
-fi
-
-resolver="$(rlocation "$1")"
-shift
-manifest="$BUILD_WORKSPACE_DIRECTORY"/%{manifest_word}
-cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/rules_kotlin/bazel-kmp-resolver"
-
-"$resolver" generate-bazel-manifest \\
-  --output-manifest-file="$manifest" \\
-  --cache-dir="$cache_dir" \\
-  %{options} \\
-  "$@"
-
-echo "Wrote $manifest for kmp_maven.install(name = \\"%{hub}\\"): commit it."
-"""
-
-def _shell_word(value):
-    """The value as a shell word: as it is when it is safe, otherwise single-quoted."""
-    if value and all([character in _SHELL_SAFE for character in value.elems()]):
-        return value
-    return "'" + value.replace("'", "'\\''") + "'"
-
-def pin_script(hub, manifest_path, inputs):
-    """The script of `@<hub>//pin`, which runs `bazel-kmp-resolver generate-bazel-manifest` with the inputs of an install.
-
-    The script takes the runfiles path of the resolver binary as its first argument, and passes the
-    others to the resolver. It writes the manifest at its path in the workspace of `bazel run`. The
-    resolver caches the Maven metadata and artifacts it downloads in the cache home of the user.
-
-    Args:
-      hub: the name of the install.
-      manifest_path: the path of the manifest in the workspace.
       inputs: the normalized inputs of the install (see normalized_inputs).
+      cache_dir: the directory of the cache of Maven metadata and artifacts of the resolver.
+      output: the path of the manifest to write.
+      credentials_file: the path of the JSON file of repository_credentials, or None without credentials.
+      credential_helper: a Bazel credential helper, `[scope=]path`, or None.
 
     Returns:
-      The content of the script.
+      The arguments: the command, one option per input, then the options that only change how the
+      resolution runs.
     """
-    options = (
+    return (
+        ["generate-bazel-manifest"] +
         ["--coordinate=" + coordinate for coordinate in inputs.coordinates] +
         ["--repository=" + repository for repository in inputs.repositories] +
         ["--platform=" + platform for platform in inputs.platforms] +
         ["--substitution=" + substitution for substitution in inputs.substitutions] +
-        ["--ignore-published-checksums=" + library for library in inputs.ignored_published_checksums]
+        ["--ignore-published-checksums=" + library for library in inputs.ignored_published_checksums] +
+        ["--cache-dir=" + cache_dir, "--output-manifest-file=" + output] +
+        (["--repository-credentials-file=" + credentials_file] if credentials_file else []) +
+        (["--credential-helper=" + credential_helper] if credential_helper else [])
     )
-    return (
-        _PIN_SCRIPT
-            .replace("%{hub}", hub)
-            .replace("%{manifest_path}", manifest_path)
-            .replace("%{manifest_word}", _shell_word(manifest_path))
-            .replace("%{options}", " \\\n  ".join([_shell_word(option) for option in options]))
+
+def resolver_cache_dir(os_name, environment):
+    """The directory of the cache of the resolver, which outlives the extension: resolving downloads the artifacts.
+
+    Args:
+      os_name: the OS of the host, as module_ctx.os.name.
+      environment: the values of XDG_CACHE_HOME, HOME and LOCALAPPDATA, None or absent when unset.
+
+    Returns:
+      `rules_kotlin/bazel-kmp-resolver` below LOCALAPPDATA on Windows, and below XDG_CACHE_HOME or
+      `~/.cache` elsewhere; None when the environment names none of them.
+    """
+    if os_name.lower().startswith("windows"):
+        home = environment.get("LOCALAPPDATA")
+    elif environment.get("XDG_CACHE_HOME"):
+        home = environment["XDG_CACHE_HOME"]
+    elif environment.get("HOME"):
+        home = environment["HOME"] + "/.cache"
+    else:
+        home = None
+    return home + "/" + _RESOLVER_CACHE if home else None
+
+def repository_credentials(auth):
+    """The credentials of the Maven repositories of an install, as the `--repository-credentials-file` of the resolver lists them.
+
+    Args:
+      auth: the auth dict of the repositories from the netrc file of the user, as `use_netrc` of
+        @bazel_tools returns it and the downloads of Bazel take it.
+
+    Returns:
+      A `{"repositoryUrl", "username", "password"}` per repository with a login and a password,
+      which the resolver sends as basic authentication. The file has no other form of credentials:
+      a repository with a token alone takes a credential helper.
+    """
+    return [
+        {"password": entry["password"], "repositoryUrl": url, "username": entry["login"]}
+        for url, entry in auth.items()
+        if entry.get("type") == "basic"
+    ]
+
+def resolver_failure(hub, inputs, release, return_code, stderr):
+    """The message of a resolution that failed.
+
+    Args:
+      hub: the name of the install.
+      inputs: the normalized inputs of the install (see normalized_inputs).
+      release: the release of the resolver (see resolver_release).
+      return_code: the exit code of the resolver.
+      stderr: what the resolver wrote on its standard error.
+
+    Returns:
+      The message: the install, what it resolves and the error of the resolver. It has no argument
+      of the resolver, which name the credentials.
+    """
+    return "kmp_maven.install(name = \"%s\"): bazel-kmp-resolver %s failed to resolve %d artifacts for %s (exit code %d):\n%s" % (
+        hub,
+        release.version,
+        len(inputs.coordinates),
+        ", ".join(inputs.platforms),
+        return_code,
+        stderr.strip() or "it wrote no error",
     )
 
 def resolver_asset(os_name, arch, version):
     """The release asset of bazel-kmp-resolver of a host.
 
     Args:
-      os_name: the OS of the host, as repository_ctx.os.name, e.g. "mac os x", "linux" or
+      os_name: the OS of the host, as module_ctx.os.name, e.g. "mac os x", "linux" or
         "windows 11".
-      arch: the CPU of the host, as repository_ctx.os.arch, e.g. "aarch64", "amd64" or "x86_64".
+      arch: the CPU of the host, as module_ctx.os.arch, e.g. "aarch64", "amd64" or "x86_64".
       version: the release.
 
     Returns:
@@ -911,8 +908,8 @@ def resolver_download(os_name, arch, release):
     """The download of the resolver binary of a host: the asset of the release, checked against its sha256.
 
     Args:
-      os_name: the OS of the host, as repository_ctx.os.name.
-      arch: the CPU of the host, as repository_ctx.os.arch.
+      os_name: the OS of the host, as module_ctx.os.name.
+      arch: the CPU of the host, as module_ctx.os.arch.
       release: the release of the resolver (see resolver_release).
 
     Returns:

@@ -42,8 +42,10 @@ the same commands build the Android app and run `shared_test_jvm`, `shared_test_
 Bazel downloads the Android SDK and NDK, the JDK and the Kotlin/Native distribution: no local SDK or
 NDK is needed. The actions run without network access (`--sandbox_default_allow_network=false`).
 
-The example needs Bazel 8.4.2 or newer (`exclude/7.x`): `hermetic_android_toolchains` requires it,
-and rules_apple 5.x dropped Bazel 7. Windows has no Kotlin/Native toolchain.
+The example needs the Bazel of `.bazelversion` (`exclude/7.x`, `exclude/8.x`):
+`hermetic_android_toolchains` requires Bazel 8.4.2, rules_apple 5.x dropped Bazel 7, and the
+committed `MODULE.bazel.lock`, which records the libraries of `kmp_maven`, has the format of that
+Bazel. Windows has no Kotlin/Native toolchain.
 
 ## Running the apps
 
@@ -67,6 +69,7 @@ and rules_apple 5.x dropped Bazel 7. Windows has no Kotlin/Native toolchain.
   is not a platform of the test: a test bundle for a device needs signing.
 - `kotlin_native.targets(...)` in `MODULE.bazel` stages the link dependencies of `ios_arm64` and
   `ios_simulator_arm64` only.
-- `kmp_manifest.json` pins kotlinx-coroutines-core 1.10.2 for every platform. After changing
-  `kmp_maven.install`, pin it again with `bazel run @kmp_maven//pin` and commit it (see
-  [Pinning the manifest](../../docs/kmp_dependencies.md#pinning-the-manifest)).
+- `MODULE.bazel.lock` records kotlinx-coroutines-core 1.10.2 as `kmp_maven` resolved it for every
+  platform. After changing `kmp_maven.install`, run
+  `bazel mod deps --lockfile_mode=update` and commit the lockfile (see
+  [Resolving into the lockfile](../../docs/kmp_dependencies.md#resolving-into-the-lockfile)).

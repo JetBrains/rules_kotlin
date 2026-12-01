@@ -6,10 +6,15 @@ Experimental. The `kmp_maven` module extension is the Bazel counterpart of the d
 its own variant, the klib of a konan target for the Kotlin/Native rules and the jar or aar for the
 JVM and Android rules. [`examples/kmp`](../examples/kmp) uses it for `kotlinx-coroutines-core`.
 
-The libraries are resolved by [bazel-kmp-resolver](https://github.com/JetBrains/bazel-kmp-resolver)
-into a manifest committed in the workspace, which pins every artifact by URL and integrity: a build
-needs neither the resolver nor Maven metadata, and downloads only the artifacts of the platforms it
-builds for.
+The libraries are resolved once, by
+[bazel-kmp-resolver](https://github.com/JetBrains/bazel-kmp-resolver), on the machine of whoever
+changes the dependencies. The extension returns the result to Bazel as *facts*, which Bazel keeps in
+`MODULE.bazel.lock`, with every artifact by URL and integrity. Commit that lockfile: a build from a
+checkout that has it needs neither the resolver nor Maven metadata, and downloads only the artifacts
+of the platforms it builds for. There is no other lockfile, and no command of its own: the lockfile
+is updated as for any change of `MODULE.bazel`, with `bazel mod deps --lockfile_mode=update`.
+
+Facts need Bazel 8.5 or newer.
 
 ## Declaring the dependencies
 
@@ -20,22 +25,20 @@ kmp_maven = use_extension("@rules_kotlin//src/main/starlark/core/repositories:km
 kmp_maven.install(
     name = "kmp_maven",
     artifacts = ["org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"],
-    manifest = "//:kmp_manifest.json",
 )
 use_repo(kmp_maven, "kmp_maven")
 ```
 
 | Attribute       | Content                                                                                                                                                                                                      |
 |-----------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `name`          | The hub repository of the libraries, to `use_repo`. Each install has its own name and manifest.                                                                                                              |
+| `name`          | The hub repository of the libraries, to `use_repo`. Each install has its own name, and is resolved on its own.                                                                                               |
 | `artifacts`     | The Maven coordinates, `group:artifact:version`.                                                                                                                                                             |
 | `repositories`  | The Maven repositories, in the order the artifacts are looked up in; `https://repo1.maven.org/maven2` by default. Add `https://dl.google.com/dl/android/maven2` for AndroidX libraries.                        |
 | `platforms`     | The platforms to resolve the artifacts for: `jvm`, `android` and the konan targets of `@rules_kotlin//kotlin/native/platforms` (`ios_arm64`, `ios_simulator_arm64`, `linux_arm64`, `linux_x64`, `macos_arm64`); all of them by default. |
 | `substitutions` | Versions forced in the resolution, `group:artifact=group:artifact:version`.                                                                                                                                  |
-| `extra_dependencies` | Dependencies the published metadata of a library omits, `{"group:artifact": ["group:artifact", ...]}`. Each is a dep of every variant of the library, for its platform, as the dependencies of the metadata are, and must be a library of the manifest (an artifact of the install or a dependency of one). The dexing of an `android_binary` desugars each library against its own dependencies and fails on a type they lack, e.g. a Compose type used by a Markdown renderer that does not declare Compose. |
-| `excluded_artifacts` | Libraries of the manifest the hub leaves out, `group:artifact` each, as the `exclude` of a Gradle configuration: the library has no targets and the variants of the other libraries have no dep on it. E.g. `net.java.dev.jna:jna-jpms`, which the natives of vlcj depend on and which carries the packages of the `jna` other libraries depend on: shipping both leaves the winner to the classpath order. Not an input of the resolver, like `extra_dependencies`; the library must be in the manifest. |
-| `ignore_published_checksums` | Libraries whose artifacts do not match the checksums their repository publishes, `group:artifact:version` of the exact library (the platform-specific variant of a KMP library, e.g. `me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0`, not its umbrella). The pin ignores the mismatch of these libraries only, and records the sha256 of the content it downloads as the integrity of their artifacts, which Bazel verifies every download against; the manifest lists them as `askedIgnoredPublishedChecksums`. Every other library keeps failing on a mismatch. |
-| `manifest`      | The manifest, a file of a package of the root module. The pin target writes it.                                                                                                                              |
+| `extra_dependencies` | Dependencies the published metadata of a library omits, `{"group:artifact": ["group:artifact", ...]}`. Each is a dep of every variant of the library, for its platform, as the dependencies of the metadata are, and must be a resolved library (an artifact of the install or a dependency of one). The dexing of an `android_binary` desugars each library against its own dependencies and fails on a type they lack, e.g. a Compose type used by a Markdown renderer that does not declare Compose. |
+| `excluded_artifacts` | Resolved libraries the hub leaves out, `group:artifact` each, as the `exclude` of a Gradle configuration: the library has no targets and the variants of the other libraries have no dep on it. E.g. `net.java.dev.jna:jna-jpms`, which the natives of vlcj depend on and which carries the packages of the `jna` other libraries depend on: shipping both leaves the winner to the classpath order. Not an input of the resolver, like `extra_dependencies`; the library must be a resolved one. |
+| `ignore_published_checksums` | Libraries whose artifacts do not match the checksums their repository publishes, `group:artifact:version` of the exact library (the platform-specific variant of a KMP library, e.g. `me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0`, not its umbrella). The resolver ignores the mismatch of these libraries only, and records the sha256 of the content it downloads as the integrity of their artifacts, which Bazel verifies every download against. Every other library keeps failing on a mismatch. |
 | `fetch_sources` | Whether to download the sources jars, as the `srcjar` of the JVM and Android imports; `False` by default.                                                                                                    |
 
 Then depend on the alias of a library, `@<name>//:<group>_<artifact>` with every character but
@@ -62,42 +65,89 @@ The alias is the JVM variant for `shared_jvm`, a `kt_jvm_test` or any other JVM 
 variant for an Android target, and the klib of the konan target for `shared_native` or any other
 Kotlin/Native target: see [the generated targets](#the-generated-targets).
 
-## Pinning the manifest
+## Resolving into the lockfile
 
-After adding an install, or changing its artifacts, repositories, platforms or substitutions, pin
-its manifest and commit it. `extra_dependencies` and `excluded_artifacts` are no inputs of the
-resolver: changing them does not make the manifest stale, and the named libraries must already be
-in it:
+After adding an install, or changing its artifacts, repositories, platforms, substitutions or
+ignored published checksums, update the lockfile and commit it:
 
 ```shell
-bazel run @kmp_maven//pin
+bazel mod deps --lockfile_mode=update
 ```
 
-The pin target runs `bazel-kmp-resolver generate-bazel-manifest` with the inputs of the install and
-writes the manifest at its path in the workspace; the resolver caches what it downloads under
-`${XDG_CACHE_HOME:-~/.cache}/rules_kotlin/bazel-kmp-resolver`. More options of
-`generate-bazel-manifest` follow `--`, e.g. `bazel run @kmp_maven//pin -- --help`.
+The extension then finds no facts for the new inputs in `MODULE.bazel.lock`, so it downloads the
+resolver, runs `bazel-kmp-resolver generate-bazel-manifest` with the inputs of the install, and
+returns the resolved libraries to Bazel, which writes them into the lockfile. Any later evaluation,
+on this machine or on a checkout of the commit, finds the facts and runs nothing: no resolver is
+downloaded, and no Maven metadata is read.
 
-While the manifest is missing, empty or stale, any target of the hub fails with the command to run,
-e.g.:
+`extra_dependencies`, `excluded_artifacts` and `fetch_sources` are no inputs of the resolver: the
+hub applies them to the resolved libraries, so changing them resolves nothing and leaves the
+lockfile as it is. The libraries they name must be resolved ones.
+
+### A stale lockfile
+
+By default (`--lockfile_mode=update`), any Bazel command updates the lockfile on the way: a build
+after a change of the install resolves again, and leaves a modified `MODULE.bazel.lock` to commit.
+To have Bazel fail instead, so that a lockfile is only ever updated on purpose and CI rejects a
+change committed without its lockfile, set the mode in `.bazelrc`, or on the command line of CI:
 
 ```
-@kmp_maven: the manifest kmp_manifest.json is stale: its askedCoordinates is ["org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1"], but kmp_maven.install(name = "kmp_maven") declares ["org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"]; run 'bazel run @kmp_maven//pin' and commit it
+common --lockfile_mode=error
 ```
 
-A manifest is stale when one of the inputs recorded in its header (`askedPlatforms`,
-`askedCoordinates`, `askedRepositories`, `askedSubstitutions`, normalized as the resolver does)
-differs from those of the install, or when its `schemaVersion` is not 2, the version rules_kotlin
-reads. An empty file is a valid first manifest: `touch kmp_manifest.json`, then pin it.
+A build with a stale lockfile then fails with the command to run:
+
+```
+ERROR: MODULE.bazel.lock is no longer up-to-date because the extension '@@rules_kotlin+//src/main/starlark/core/repositories:kmp_maven.bzl%kmp_maven' has changed its facts: {...} != {...}. Please run `bazel mod deps --lockfile_mode=update` to update your lockfile.
+```
+
+Bazel prints the new and the old facts in full in that message, which ends with the command. In
+this mode the extension still resolves before Bazel compares the facts, so the failing command
+takes the time of a resolution, which the cache of the resolver shortens for the update that
+follows.
+
+The lockfile is stale for an install when:
+
+- an input of the resolver differs from the one the facts record;
+- the release of the resolver differs: after an upgrade of rules_kotlin that pins another one, or
+  with another `kmp_maven.resolver`;
+- its libraries are not the ones that were resolved together, as a merge of two branches that both
+  changed the install can leave them. The facts carry a digest of the libraries for this.
+
+With `--lockfile_mode=off`, Bazel gives the extension no facts and stores none, so every Bazel
+server resolves again: keep the lockfile on.
+
+To resolve again without changing the install, e.g. after a repository republished a library,
+delete `MODULE.bazel.lock`, or the facts of the extension in it, and update.
+
+### What the lockfile holds
+
+Under `facts`, for the extension `...kmp_maven.bzl%kmp_maven`, and sorted by key:
+
+| Fact                        | Content                                                                                                                                                              |
+|-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `<name>`                    | `resolver`, the release that resolved the install; `inputs`, the normalized inputs, named after the attributes of the install; `libraries`, the IDs of the resolved libraries; `digest`, a digest of them. |
+| `<name> <group:artifact:version>` | The variants of a resolved library, as [the manifest of the resolver](https://github.com/avan1235/bazel-kmp-resolver/blob/0.5.0/docs/manifest.md) lists them: per platform, its artifacts with their URLs and `integrity`, and its dependencies. |
+
+A change of the dependencies shows in a review as the libraries, URLs and checksums that changed.
+The facts hold nothing of the machine or the user that resolved them: no path and no credentials.
+`examples/kmp` and `examples/kmp_app` commit their lockfiles. They leave the lockfile mode at its
+default: their integration tests build them against the release archive of rules_kotlin, whose
+module graph is not the one their lockfiles record for the checkout.
+
+The lockfile has the format of the Bazel version that wrote it. A Bazel with another format does
+not read it: Bazel 8 fails on a lockfile of Bazel 9 with `--lockfile_mode=error`, and otherwise
+writes its own and resolves again. So pin the version in `.bazelversion`.
 
 ### The resolver binary
 
-Only the pin target needs the resolver, which it takes from the repository `bazel_kmp_resolver`:
-the release asset of the host (`bazel-kmp-resolver-linux-x64`, `-linux-arm64`, `-macos-x64`,
-`-macos-arm64` or `-windows-x64.exe`) of the release rules_kotlin pins,
-[0.4.0](https://github.com/avan1235/bazel-kmp-resolver/releases/tag/0.4.0), downloaded and checked
-against its sha256. Nothing needs to be set. Another release is pinned in the root module with the
-sha256 of its assets:
+Only a resolution needs the resolver. The extension downloads the release asset of the host
+(`bazel-kmp-resolver-linux-x64`, `-linux-arm64`, `-macos-x64`, `-macos-arm64` or
+`-windows-x64.exe`) of the release rules_kotlin pins,
+[0.5.0](https://github.com/avan1235/bazel-kmp-resolver/releases/tag/0.5.0), and checks it against
+its sha256. Nothing needs to be set. rules_kotlin and the resolver are upgraded together, so the
+manifest of the resolver has no schema version. Another release is pinned in the root module with
+the sha256 of its assets:
 
 ```starlark
 kmp_maven.resolver(
@@ -110,19 +160,38 @@ kmp_maven.resolver(
 ```
 
 The checksums of the tag override those rules_kotlin pins for the same version. A host without an
-asset or a checksum cannot pin, and the pin target fails with what is missing; builds never need
-the resolver.
+asset or a checksum cannot resolve, and the extension fails with what is missing; a build with an
+up-to-date lockfile never needs the resolver.
+
+The resolver caches the Maven metadata and artifacts it downloads under
+`${XDG_CACHE_HOME:-~/.cache}/rules_kotlin/bazel-kmp-resolver`, `%LOCALAPPDATA%` on Windows. A
+resolution gets an hour. When it fails, the extension fails with the error of the resolver.
+
+### Private repositories
+
+A resolution authenticates the way the downloads of Bazel do, and no credential is declared in
+`MODULE.bazel` or stored in the lockfile:
+
+- **netrc**: the login and password of the host of a repository of the install, from the file of
+  `NETRC` or `~/.netrc`, are sent as basic authentication with the requests of that repository.
+- **Credential helper**: `KMP_MAVEN_CREDENTIAL_HELPER` names a
+  [Bazel credential helper](https://github.com/EngFlow/credential-helper-spec) as `[scope=]path`,
+  like `--credential_helper`, with an absolute path or a name on the `PATH`. Set it in the
+  environment, or with `--repo_env=KMP_MAVEN_CREDENTIAL_HELPER=...`. A host the helper applies to is
+  authenticated by the helper alone; a token without login takes a helper.
+
+Builds download the artifacts with the credentials of the netrc file.
 
 ### Downloads
 
 A build fetches the repository of a Maven module, `<name>__<group>_<artifact>_<version>`, the first
 time it builds a target that uses it, downloading its files from their URLs, checked against their
-`integrity`, with the credentials of `~/.netrc` for private repositories. A Linux build of
+`integrity`, with the credentials of the netrc file for private repositories. A Linux build of
 `examples/kmp` downloads the Linux klibs and the JVM jars, and no Apple klib.
 
 ## The generated targets
 
-Per library of the manifest, with `<lib>` its name, the group:artifact with every character but
+Per resolved library, with `<lib>` its name, the group:artifact with every character but
 letters and digits replaced by `_`, e.g. `org_jetbrains_kotlinx_kotlinx_coroutines_core`:
 
 | Target                      | Content                                                                                                                                                                                  |
@@ -148,7 +217,7 @@ or a JVM target of a library without JVM variant. `bazel query @kmp_maven//:all`
 A library can publish a variant without artifact, which only declares dependencies: the Android
 variants of the JetBrains Compose libraries (`org.jetbrains.compose.runtime:runtime`, …) redirect to
 the AndroidX Compose ones (`androidx.compose.runtime:runtime`, …), and a POM-only library aggregates
-others. The manifest records such a variant as a `redirect`, and its target is an `android_library`
+others. The resolver records such a variant as a `redirect`, and its target is an `android_library`
 or a `kt_jvm_library` without sources that exports the libraries it stands for, so that a consumer
 of `@kmp_maven//:org_jetbrains_compose_runtime_runtime` on Android gets the AndroidX AARs, and the
 JVM jar of the JetBrains library otherwise. An `android_library` has no runtime-only dependencies,
@@ -251,14 +320,13 @@ the analysis, as for `kt_native_library`.
 
 ## Limitations
 
-- Only the root module declares installs, and each install has one manifest. The resolution has no
-  exclusions and no conflict resolution between installs.
+- Only the root module declares installs, as its `MODULE.bazel.lock` is the one that keeps them, and
+  each install is resolved on its own. The resolution has no exclusions and no conflict resolution
+  between installs.
+- Bazel 8.5 or newer, with the lockfile on. On an older Bazel the extension fails and says so.
 - `wasmjs` is not supported, as rules_kotlin has no Kotlin/Wasm rules: its variants and NPM packages
   are left out of the hub.
-- The install declares no credentials for the resolver: pass its own options for private Maven
-  repositories to the pin target, e.g.
-  `bazel run @kmp_maven//pin -- --credential-helper=/path/to/helper` or
-  `--repository-credentials-file=...`. Builds download with the credentials of `~/.netrc`.
+- The other options of the resolver (its timeouts, its number of connections) are not exposed.
 - The platform type follows the rule transition of the Kotlin/Native rules. The `data` of a
   `kt_native_binary` or a `kt_native_test` is built with `native` too, so an alias in it resolves to
   its klib. The tools of a Kotlin/Native target, its compiler plugins and KSP processors, are JVM
@@ -270,14 +338,14 @@ the analysis, as for `kt_native_library`.
   so they build a second time next to those of a JVM target.
 - A rule that only changes the platform, like `platform_transition_filegroup`, keeps `jvm`:
   transition a Kotlin/Native target, e.g. `//shared:shared_native`, rather than an alias.
-- The JVM variants depend on the `kotlin-stdlib` jar of the manifest (2.1.0 for
+- The JVM variants depend on the resolved `kotlin-stdlib` jar (2.1.0 for
   `kotlinx-coroutines-core:1.10.2`) next to the standard library of the Kotlin toolchain, as with
   `rules_jvm_external`; a substitution aligns it, e.g.
   `org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.4.21`.
 - The klibs of Maven libraries are built by the Kotlin release of each library, which the Kotlin/Native
   compiler of the toolchain must be able to read.
-- A pin fails with `Hashes do not match` on a library published with checksums its files do not
-  match (Gradle, verifying nothing, resolves it anyway). Check the file against its published
+- A resolution fails with `Hashes do not match` on a library published with checksums its files do
+  not match (Gradle, verifying nothing, resolves it anyway). Check the file against its published
   checksum (`curl -s <url> | shasum -a 256` vs `<url>.sha256`) and, if the publisher is at fault,
   list that exact library in `ignore_published_checksums`: its mismatch alone is ignored, and the
-  manifest pins the sha256 of the downloaded content.
+  lockfile records the sha256 of the downloaded content.

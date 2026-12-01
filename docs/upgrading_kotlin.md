@@ -39,8 +39,9 @@ The script runs, in order:
 4. `bazel run //docs:write_docs`, for [kotlin.md](kotlin.md).
 5. `bazel mod deps --lockfile_mode=update` in the root, `examples/jetpack_compose`, `examples/kmp`,
    `examples/kmp_app`, `examples/native` and the modules repinned in step 3, for those that have a
-   local `MODULE.bazel.lock`. The lockfiles are not committed; this only keeps the local ones in
-   step with the new pins.
+   `MODULE.bazel.lock`. Those of `examples/kmp` and `examples/kmp_app` are committed, as they record
+   the libraries `kmp_maven` resolved: commit them when the step changes them. The others are not
+   committed; this only keeps the local ones in step with the new pins.
 
 Running it again for the same release changes nothing.
 
