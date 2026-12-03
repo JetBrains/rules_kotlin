@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `32a75132` (2026-12-03). It covers 50 commits, from `09145518` to `32a75132`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 313 files: 262 added and 51 upstream files modified.
+Snapshot: `354aaa92` (2026-12-03). It covers 52 commits, from `09145518` to `354aaa92`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 314 files: 262 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -306,7 +306,7 @@ upgrade script.
       of the lockfile, the resolver binary and private repositories. `docs/kotlin.md` is unchanged.
 49. `46bbfd32` Record the lockfile facts of kmp_maven in the branch map
     - This map up to `ff081aa8`, covering `a1295caa` and `ff081aa8`.
-50. `32a75132` Emit reproducible dSYMs for Apple Kotlin/Native programs linked with -g
+50. `96ce1600` Emit reproducible dSYMs for Apple Kotlin/Native programs linked with -g
     - Revises `8acd01fb` and `b5406adc`. A `kt_native_binary` or `kt_native_test` for an Apple konan target with `-g`
       in `link_opts` declares `<name>.kexe.dSYM`, a directory next to the `.kexe`, as a default output and a runfile.
       Every other link registers the action it registered before, with `-Xadd-light-debug=disable`.
@@ -327,6 +327,12 @@ upgrade script.
       `debug_trace` and `debug_trace_test` in `NativeCompilationModesTest.kt`, whose source has a nonce per run.
     - `hello_debug` in `examples/native`; `repro_check.sh` compares the `*.dSYM` directories. "Debug information" in
       `docs/kmp.md`, the docstrings of `link_opts` and of the two rules, and the Kotlin/Native entry of the CHANGELOG.
+51. `f7ba75d1` Record the dSYM of an Apple program linked with -g in the branch map
+    - Records the dSYM change before its message was updated with the Bazel 9.3.2 passing result.
+52. `354aaa92` Keep the Bazel 9 repo contents cache of nested example tests out of the $TMPDIR fallback
+    - When `RULES_KOTLIN_REPOSITORY_CACHE` is unset, `BazelIntegrationTestRunner.kt` keeps the download cache under
+      `$TMPDIR` but disables the repo contents cache for Bazel 9 and newer.
+    - A caller-provided cache remains unchanged; the fallback change supports the macOS native and KMP example tests.
 
 ## Current public surface
 
@@ -456,6 +462,10 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `.bazelci/tests.yml`: no native on Windows, plus a macOS native task.
   - `.bazelrc`: `--deleted_packages` of the example packages.
   - `src/main/kotlin/io/bazel/kotlin/test/BazelIntegrationTestBase.kt`: keeps the exec bit.
+  - `src/main/kotlin/io/bazel/kotlin/test/BazelIntegrationTestRunner.kt`: supports `.bazelci/tests.yml`'s
+    `macos_integration_tests`, which runs `//examples:native`, `//examples:kmp` and `//examples:kmp_app` without
+    `RULES_KOTLIN_REPOSITORY_CACHE`. Keep the `$TMPDIR` download-cache fallback and disable Bazel 9+'s repo contents
+    cache there, so system cleanup cannot leave a hollow repository that Bazel trusts.
   - `src/test/integration/BUILD.bazel`, `src/test/starlark/**/BUILD.bazel`, `src/test/kotlin/.../tasks/BUILD.bazel`,
     `src/test/starlark/rules/plugin_dialect_tests.bzl`.
 - **Docs**:
@@ -503,7 +513,7 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   version, `inputsHash` and `asked*` header of the manifest with `check-bazel-manifest`. The libraries are facts of
   `MODULE.bazel.lock` (`ff081aa8`).
 
-## Decisions kept on purpose (212eac0a and earlier)
+## Decisions kept on purpose
 
 - No entry-point attribute: use `link_opts = ["-e", "pkg.main"]`. `opts`/`link_opts` are konanc options, so a linker
   argument goes through `-linker-option`.
@@ -594,7 +604,14 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     then. `--lockfile_mode=error` is documented for users, and the example lockfiles are checked by hand.
   - `examples/kmp` and `examples/kmp_app` have `exclude/8.x`: Bazel 8 does not read a lockfile of Bazel 9, and
     would resolve again from the network.
-- Debug symbols (`32a75132`):
+- Nested example test cache (`354aaa92`):
+  - Keep the repository-cache fallback under `$TMPDIR`, because the macOS test sandbox cannot write to home.
+  - Disable the repo contents cache only on that fallback and only for Bazel 9 and newer; a caller-provided
+    `RULES_KOTLIN_REPOSITORY_CACHE` stays unchanged.
+- Nested example repository cache (`354aaa92`): the download cache remains under `$TMPDIR`, where system cleanup can
+  cause downloads to be repeated. The fix has not been proposed upstream, and a Linux host with a tmp cleaner was not
+  observed.
+- Debug symbols (`96ce1600`):
   - A dSYM only for an Apple program link with `-g` in `link_opts`, read at analysis like `-opt` in
     `link_reads_caches`. Not for every Apple link: a default link keeps its arguments and its bytes, and light debug
     info makes the binary bigger. Not behind `--apple_generate_dsym`.
@@ -680,15 +697,13 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `SKILL.md` still lists "Bazel 7, 8 and 9 keep working" without the exception of `kmp_maven`.
   - A Kotlin upgrade refreshes the two committed lockfiles (`scripts/upgrade_kotlin.sh`), which then have to be
     committed with it.
-- Debug symbols (`32a75132`):
+- Debug symbols (`96ce1600`):
   - With static caches on, the dSYM covers the code the link compiles, not the cached libraries: the cache actions
     keep the prefix map `=.`. Giving them the stand-in map changes the bytes of every Apple cache, and was not tried
     for the test bundle of a `kt_native_xctest_library` or an app that links a framework.
   - It ran on a macOS arm64 host with Bazel 9.3.2. `hello_debug` was built once for `ios_simulator_arm64`; `ios_arm64`,
     a Linux exec host and `bazel test //src/... //docs/...` on Bazel 7 and 8 were not run. No test links with `-g` and
     `-opt` together.
-  - `bazel test //examples:native` passed on Bazel 7.x and 8.x; its nested test on Bazel 9.3.2 failed to load
-    `@@platforms//host`. Whether it also fails without the change was not checked.
   - `debug_trace_test` passes when either the trace of an exception the test catches or the log of a failing
     `bazel run` has `DebugTrace.kt:<line>`: which of the two a run took is not recorded.
   - A rule that expects one file from `DefaultInfo.files` of a binary gets the dSYM directory too.
@@ -703,7 +718,10 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   `android_local_test_coverage_test` (pass `--test_env=RULES_KOTLIN_REPOSITORY_CACHE=$(bazel info repository_cache)` when
   nested Bazel downloads hit Maven Central rate limits).
 - `bazel run //docs:write_docs` runs after any rule or attr doc change.
-- `bazel test //examples:native //examples:kmp //examples:kmp_app` runs the nested Bazel tests against the release archive.
+- `bazel test //examples:native //examples:kmp //examples:kmp_app` runs the nested Bazel tests against the release
+  archive. Use `--test_env=RULES_KOTLIN_REPOSITORY_CACHE=$(bazel info repository_cache)` for a persistent repository
+  cache. Without it, a hollow Bazel 9 contents-cache entry can make the nested `info` fail loading
+  `@@platforms//host:constraints.bzl`.
   Inside an example, `bazel test //...` runs with the network off and path mapping on.
 - Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths, by default and with
   static caches on) and `examples/native/e2e_linux_docker.sh`.
