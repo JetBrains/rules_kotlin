@@ -318,6 +318,20 @@ kt_klib_import(
 Its deps and exports are klibs of the same konan target, and so are its consumers: a mismatch fails
 the analysis, as for `kt_native_library`.
 
+## Conflicting libraries
+
+When two Maven klibs bring the same declarations, do not rely on Kotlin/Native link order to choose
+the implementation. Resolve the graph in the root module's `kmp_maven.install`: use
+`excluded_artifacts` to remove an unwanted library, or `substitutions` to select the version or
+artifact that should remain. The attributes and their formats are described in
+[Declaring the dependencies](#declaring-the-dependencies).
+
+If binaries intentionally need different Maven graphs, declare a second named `kmp_maven.install`
+and use the aliases from the appropriate hub in each binary's dependency graph. Each install is
+resolved independently; keep the two graphs separate so their conflicting artifacts do not meet
+in one link. For first-party libraries, use the `label_flag` pattern in the
+[duplicate declarations guide](kmp.md#duplicate-declarations) instead.
+
 ## Limitations
 
 - Only the root module declares installs, as its `MODULE.bazel.lock` is the one that keeps them, and

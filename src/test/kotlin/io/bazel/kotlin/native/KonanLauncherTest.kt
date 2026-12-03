@@ -134,8 +134,10 @@ class KonanLauncherTest {
   @Test
   fun replacesAStaleDsymAndRemovesItsRelocations() {
     val dsym = execroot.resolve(DSYM_DIR)
-    val stale = Files.createDirectories(dsym.resolve("Contents/Resources/Relocations"))
-      .resolve("stale.yml")
+    val stale =
+      Files
+        .createDirectories(dsym.resolve("Contents/Resources/Relocations"))
+        .resolve("stale.yml")
     Files.write(stale, "stale".toByteArray(UTF_8))
 
     val result =
@@ -289,6 +291,64 @@ class KonanLauncherTest {
   }
 
   @Test
+  fun appendsTheHintAfterADuplicateErrorWithoutChangingTheExitCode() {
+    val diagnostic =
+      "e: Libraries lib1 and lib2 declare 1 top-level declaration with the same signature: dup.version"
+    val result = launch("-Xfake-diagnostic=$diagnostic", "-fail")
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    assertThat(result.stderr).contains(diagnostic)
+    assertThat(result.stderr.indexOf(KonanLauncher.DUPLICATE_DECLARATIONS_HINT))
+      .isGreaterThan(result.stderr.indexOf(diagnostic))
+    assertThat(
+      result.stderr.lineSequence().count {
+        it == KonanLauncher.DUPLICATE_DECLARATIONS_HINT
+      },
+    ).isEqualTo(1)
+  }
+
+  @Test
+  fun appendsTheHintAfterADuplicateWarningWithoutChangingTheExitCode() {
+    val diagnostic =
+      "w: Libraries lib1 and lib2 declare 2 top-level declarations with the same signature: dup.version, dup.api"
+    val result = launch("-Xfake-diagnostic=$diagnostic")
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(result.stderr).contains(diagnostic)
+    assertThat(result.stderr.indexOf(KonanLauncher.DUPLICATE_DECLARATIONS_HINT))
+      .isGreaterThan(result.stderr.indexOf(diagnostic))
+    assertThat(
+      result.stderr.lineSequence().count {
+        it == KonanLauncher.DUPLICATE_DECLARATIONS_HINT
+      },
+    ).isEqualTo(1)
+  }
+
+  @Test
+  fun doesNotAppendTheHintForAnotherDiagnostic() {
+    val result = launch("-Xfake-diagnostic=w: unused declaration")
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(result.stderr).contains("w: unused declaration")
+    assertThat(result.stderr).doesNotContain(KonanLauncher.DUPLICATE_DECLARATIONS_HINT)
+  }
+
+  @Test
+  fun recognizesSingularAndPluralDuplicateDeclarationReports() {
+    assertThat(
+      KonanLauncher.reportsDuplicateDeclarations(
+        "Libraries lib1 and lib2 declare 1 top-level declaration with the same signature: dup.version",
+      ),
+    ).isTrue()
+    assertThat(
+      KonanLauncher.reportsDuplicateDeclarations(
+        "Libraries lib1 and lib2 declare 2 top-level declarations with the same signature: dup.version, dup.api",
+      ),
+    ).isTrue()
+    assertThat(KonanLauncher.reportsDuplicateDeclarations("w: unused declaration")).isFalse()
+  }
+
+  @Test
   fun reportsTheMessagesOfTheBuildToolsApiAsKonancDoes() {
     val out = ByteArrayOutputStream()
     val logger = BtapiKlibCompiler.logger(PrintStream(out, true, "UTF-8"), execroot)
@@ -359,7 +419,8 @@ class KonanLauncherTest {
 
   @Test
   fun replacesStaleScratchDirectories() {
-    val staleDependencies = Files.createDirectories(execroot.resolve("$DATA_DIR/dependencies/stale"))
+    val staleDependencies =
+      Files.createDirectories(execroot.resolve("$DATA_DIR/dependencies/stale"))
     Files.write(staleDependencies.resolveSibling(".extracted"), listOf("stale"), UTF_8)
     val staleCache = Files.createDirectories(execroot.resolve("$AUTO_CACHE_DIR/stale-cache"))
 

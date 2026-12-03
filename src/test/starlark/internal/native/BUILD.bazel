@@ -1,8 +1,11 @@
+load("//kotlin:native.bzl", "kt_native_binary", "kt_native_library")
 load(":binary_test.bzl", "native_binary_test_suite")
 load(":cache_test.bzl", "native_cache_test_suite")
 load(":common.bzl", "define_fake_toolchains")
+load(":duplicate_declarations_test.bzl", "duplicate_declarations_test_suite")
 load(":framework_test.bzl", "native_framework_test_suite")
 load(":import_test.bzl", "native_import_test_suite")
+load(":label_flag_test.bzl", "label_flag_test_suite")
 load(":library_test.bzl", "native_library_test_suite")
 load(":sourceless_test.bzl", "native_sourceless_test_suite")
 load(":toolchain_test.bzl", "native_toolchain_test_suite")
@@ -14,6 +17,36 @@ define_fake_toolchains()
 exports_files(
     glob(["testdata/*.klib"]),
     visibility = ["//src/test/starlark:__subpackages__"],
+)
+
+label_flag(
+    name = "backend",
+    build_setting_default = ":backend_v1",
+)
+
+kt_native_library(
+    name = "backend_v1",
+    srcs = ["testdata/DuplicateBackendV1.kt"],
+)
+
+kt_native_library(
+    name = "backend_v2",
+    srcs = ["testdata/DuplicateBackendV2.kt"],
+)
+
+kt_native_library(
+    name = "consumer",
+    srcs = ["testdata/DuplicateConsumer.kt"],
+    deps = [":backend"],
+)
+
+kt_native_binary(
+    name = "label_flag_app",
+    srcs = ["testdata/DuplicateMain.kt"],
+    deps = [
+        ":backend",
+        ":consumer",
+    ],
 )
 
 native_toolchain_test_suite(name = "native_toolchain_tests")
@@ -31,3 +64,7 @@ native_sourceless_test_suite(name = "native_sourceless_tests")
 native_xctest_test_suite(name = "native_xctest_tests")
 
 native_cache_test_suite(name = "native_cache_tests")
+
+duplicate_declarations_test_suite(name = "duplicate_declarations_tests")
+
+label_flag_test_suite(name = "label_flag_tests")

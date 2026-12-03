@@ -9,8 +9,8 @@ its link dependencies and `target_compatible_with`.
 Every toolchain also carries the KonanLauncher binary its actions run (see klib.bzl), the konan
 target of its exec host and, for an Apple target, the environment and execution requirements of an
 action using Xcode. It reads the build settings //kotlin/settings:experimental_native_header_klibs,
-experimental_native_build_tools_api and experimental_native_static_caches, so every Kotlin/Native
-rule sees one value of each.
+experimental_native_build_tools_api, experimental_native_static_caches and
+experimental_native_duplicate_declarations, so every Kotlin/Native rule sees one value of each.
 """
 
 load("@bazel_skylib//lib:dicts.bzl", "dicts")
@@ -129,6 +129,7 @@ def _kt_native_toolchain_impl(ctx):
             platform_libs.transitive_files,
         ]),
         execution_requirements = execution_requirements,
+        duplicate_declarations = ctx.attr._experimental_native_duplicate_declarations[BuildSettingInfo].value,
         header_klibs = ctx.attr._experimental_native_header_klibs[BuildSettingInfo].value,
         is_apple = target.is_apple,
         konan = konan,
@@ -205,6 +206,11 @@ _kt_native_toolchain = rule(
         "_experimental_native_build_tools_api": attr.label(
             doc = "whether klib compilations run a NativeKlibCompilationOperation of the Build Tools API instead of the konanc command line",
             default = Label("//kotlin/settings:experimental_native_build_tools_api"),
+            providers = [BuildSettingInfo],
+        ),
+        "_experimental_native_duplicate_declarations": attr.label(
+            doc = "whether a Kotlin/Native link fails on duplicate top-level declarations",
+            default = Label("//kotlin/settings:experimental_native_duplicate_declarations"),
             providers = [BuildSettingInfo],
         ),
         "_experimental_native_header_klibs": attr.label(

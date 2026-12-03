@@ -70,6 +70,9 @@ import kotlin.system.exitProcess
  * A program link with `--dsym-output` replaces the dSYM directory before konanc runs, requires
  * debug symbols in it after konanc succeeds, and removes `Contents/Resources/Relocations`.
  *
+ * When konanc reports duplicate top-level declarations, the launcher appends a Bazel-specific hint
+ * after the tool output.
+ *
  * It exits with [EXIT_OK] when the tool succeeds, [EXIT_COMPILATION_ERROR] when the tool reports
  * errors in its input, and [EXIT_INTERNAL_ERROR] for a usage error or a failure of the tool.
  */
@@ -88,6 +91,19 @@ object KonanLauncher {
   private const val MAIN_CLASS = "org.jetbrains.kotlin.cli.utilities.MainKt"
   private const val ENTRY_POINT = "daemonMain"
   private const val FRAGMENT_SOURCES = "-Xfragment-sources="
+  private val DUPLICATE_DECLARATIONS =
+    Regex(
+      """declare \d+ top-level declarations? with the same signature""",
+    )
+
+  const val DUPLICATE_DECLARATIONS_HINT =
+    "konan_launcher: Duplicate top-level declarations can resolve differently " +
+      "with deps order and static caches. Drop a dep to enforce one version; " +
+      "for Maven deps, use excluded_artifacts/substitutions in kmp_maven.install " +
+      "or a second named install; for per-binary first-party variants, use a " +
+      "label_flag. To keep the current warning behavior, set " +
+      "--@rules_kotlin//kotlin/settings:experimental_native_duplicate_declarations=warning. " +
+      "See the Duplicate declarations section of docs/kmp.md."
 
   // The exceptions the tools throw for errors in their input, which they have reported already.
   private val COMPILATION_ERRORS =
@@ -250,6 +266,9 @@ object KonanLauncher {
     root: Path,
   ): String = message.replace("file://$root/", "").replace("$root/", "")
 
+  fun reportsDuplicateDeclarations(line: String): Boolean =
+    DUPLICATE_DECLARATIONS.containsMatchIn(line)
+
   /** Runs [tool] with `System.err` writing to [err], with the paths under [root] relative to it. */
   private fun <T> withRelativeErr(
     root: Path,
@@ -262,9 +281,15 @@ object KonanLauncher {
     try {
       return tool()
     } finally {
-      System.err.flush()
-      lines.finish()
-      System.setErr(original)
+      try {
+        System.err.flush()
+        lines.finish()
+        if (lines.sawDuplicateDeclarations) {
+          err.println(DUPLICATE_DECLARATIONS_HINT)
+        }
+      } finally {
+        System.setErr(original)
+      }
     }
   }
 
@@ -274,6 +299,8 @@ object KonanLauncher {
     private val root: Path,
   ) : OutputStream() {
     private val line = ByteArrayOutputStream()
+    var sawDuplicateDeclarations = false
+      private set
 
     @Synchronized
     override fun write(b: Int) {
@@ -297,7 +324,11 @@ object KonanLauncher {
 
     private fun emit() {
       if (line.size() > 0) {
-        out.print(relativeTo(String(line.toByteArray(), UTF_8), root))
+        val text = relativeTo(String(line.toByteArray(), UTF_8), root)
+        if (reportsDuplicateDeclarations(text)) {
+          sawDuplicateDeclarations = true
+        }
+        out.print(text)
         line.reset()
       }
     }

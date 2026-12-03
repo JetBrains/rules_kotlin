@@ -38,7 +38,10 @@ LINK_ATTRS = dict(TRANSITION_ATTRS, **{
         konanc generates reaches the code the link compiles, not the code of the caches. For an Apple `kt_native_binary`
         or `kt_native_test`, `link_opts = ["-g"]` also writes `<name>.kexe.dSYM` as a default output and runfile, with
         debug paths relative to the workspace. There is no dSYM for frameworks, XCTest libraries or Linux targets.
-        With static caches, the dSYM covers only code compiled by the link, not cached libraries.""",
+        With static caches, the dSYM covers only code compiled by the link, not cached libraries. Kotlin/Native links
+        treat duplicate top-level declarations as errors by default; use the build setting
+        experimental_native_duplicate_declarations or set `-Xwarning-level=IR_LINKER_WARNING:<level>` here to change
+        that level.""",
     ),
     "module_name": attr.string(
         doc = """The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived

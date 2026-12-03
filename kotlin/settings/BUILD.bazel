@@ -107,6 +107,17 @@ bool_flag(
     visibility = ["//visibility:public"],
 )
 
+# Fail rather than pick an implementation when a link sees duplicate top-level declarations.
+string_flag(
+    name = "experimental_native_duplicate_declarations",
+    build_setting_default = "error",
+    values = [
+        "error",
+        "warning",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # The Kotlin platform a target is built for, the Bazel form of the Gradle attribute
 # org.jetbrains.kotlin.platform.type: jvm (the JVM and Android rules) or native. The Kotlin/Native
 # rules set it to native for themselves and their deps with a rule transition, so it needs no setting

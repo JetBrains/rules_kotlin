@@ -1,0 +1,61 @@
+load("@rules_kotlin//kotlin:native.bzl", "kt_native_binary", "kt_native_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":defs.bzl", "with_backend")
+
+package(default_visibility = ["//visibility:public"])
+
+HOST_ONLY = select({
+    "@rules_kotlin//kotlin/native/platforms:is_linux_x64": [],
+    "@rules_kotlin//kotlin/native/platforms:is_macos_arm64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+label_flag(
+    name = "backend",
+    build_setting_default = ":backend_v1",
+)
+
+kt_native_library(
+    name = "backend_v1",
+    srcs = ["BackendV1.kt"],
+)
+
+kt_native_library(
+    name = "backend_v2",
+    srcs = ["BackendV2.kt"],
+)
+
+kt_native_library(
+    name = "consumer",
+    srcs = ["Consumer.kt"],
+    deps = [":backend"],
+)
+
+kt_native_binary(
+    name = "app",
+    srcs = ["Main.kt"],
+    deps = [
+        ":backend",
+        ":consumer",
+    ],
+)
+
+with_backend(
+    name = "app_v2",
+    backend = ":backend_v2",
+    binary = ":app",
+)
+
+sh_test(
+    name = "variants_test",
+    srcs = ["check_variants.sh"],
+    args = [
+        "$(rootpath :app)",
+        "$(rootpath :app_v2)",
+    ],
+    data = [
+        ":app",
+        ":app_v2",
+    ],
+    target_compatible_with = HOST_ONLY,
+)

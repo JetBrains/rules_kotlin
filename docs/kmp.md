@@ -487,6 +487,59 @@ of the linking rule itself.
   caches of its dependents when what they are built from changes: see
   [What stays cached](../CompileAvoidance.md#what-stays-cached) in the compilation avoidance docs.
 
+### Duplicate declarations
+
+Two klibs can declare the same top-level signature. Kotlin/Native reports this as
+`IR_LINKER_WARNING`; the native rules make that warning an error on links by default, so konanc
+fails instead of choosing an implementation according to `-l` order. Do not rely on that order:
+reordering `deps` or enabling [static caches](#static-caches) can change which implementation a
+binary runs. This guard can expose existing links, including ones whose Maven dependencies overlap.
+
+For first-party libraries, follow the one-version rule: remove the redundant dependency from the
+shared closure or restructure the targets so that the competing klibs do not meet in one link. For
+Maven libraries, resolve the graph in `kmp_maven.install` with `excluded_artifacts` or
+`substitutions`; see [conflicting libraries](kmp_dependencies.md#conflicting-libraries).
+
+When two binaries intentionally need different first-party implementations, make the dependency
+selectable with a `label_flag` and transition only the binary that needs the alternate value:
+
+```starlark
+label_flag(
+    name = "backend",
+    build_setting_default = ":backend_v1",
+)
+
+kt_native_library(name = "consumer", srcs = ["Consumer.kt"], deps = [":backend"])
+kt_native_binary(name = "app", srcs = ["Main.kt"], deps = [":backend", ":consumer"])
+
+# `with_backend` is a user-defined rule with a transition on its `binary` attribute.
+with_backend(name = "app_v2", binary = ":app", backend = ":backend_v2")
+```
+
+The transition configures the selected backend consistently for the consumer's compilation,
+header klibs and static caches. Each distinct backend configuration rebuilds that dependency
+subgraph, so use this for intentional variants, not to filter a transitive dependency at link time.
+[`examples/native/variants`](../examples/native/variants) includes the complete transition rule and
+a runnable test.
+
+The build setting `experimental_native_duplicate_declarations` defaults to `error`. To keep the
+current warning behavior for a build, set:
+
+```shell
+bazel build --@rules_kotlin//kotlin/settings:experimental_native_duplicate_declarations=warning //...
+```
+
+`warning` adds no warning-level option, leaving the link arguments as they were. A target can set
+`-Xwarning-level=IR_LINKER_WARNING:<level>` in `link_opts` to choose its own level; when it does,
+the rule does not add another option.
+
+The guard runs at link time, where konanc sees the full klib closure; compilation of a klib against
+two klibs with the same declaration can still be silent. It applies to the top-level signatures
+Kotlin/Native reports, not to duplicate `unique_name` values alone. Kotlin/Native 2.5.20-dev-5696,
+the pinned default, reports these duplicates; 2.4.21 accepts the option but does not report them.
+Because the setting promotes `IR_LINKER_WARNING`, other diagnostics in that category can also make
+a link fail.
+
 ## `kt_multiplatform_library`
 
 `@rules_kotlin//kotlin:kmp.bzl` has the multiplatform rules:
@@ -1194,6 +1247,10 @@ the libraries of a `kt_multiplatform_library`, and no generated `.srcjar` is sup
 | The `sourceSets` of the default hierarchy: `commonMain`, `iosMain`, `appleMain`, `nativeMain`, `jvmMain` | `srcs`, `srcs_ios`, `srcs_apple`, `srcs_native`, `srcs_jvm`, with a list per source set, e.g. `COMMON = glob(["src/commonMain/kotlin/**/*.kt"])`: the hierarchy makes the fragments and what they refine (see [Fragments](#fragments)) |
 | A source set outside the default hierarchy, e.g. `nonAndroidMain`, and its `dependsOn`               | An alias of the platforms compiling it, e.g. `aliases = {"non_android": [...]}`, with its lists, `srcs_non_android` and `deps_non_android`: the fragment `non_android` |
 | `commonMain.dependencies { implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2") }` | `kmp_maven.install(artifacts = [...])` in `MODULE.bazel`, and `"@kmp_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core"` in the `deps` of the macro; those of `iosMain.dependencies` in `deps_ios` |
+| `exclude(group = "g", module = "a")` on a transitive Maven dependency                             | `excluded_artifacts = ["g:a"]` in `kmp_maven.install`; first-party `kt_native_library` deps have no link-time exclude |
+| `resolutionStrategy.force("g:a:1.2.3")`                                                           | `substitutions = ["g:a=g:a:1.2.3"]` in `kmp_maven.install` |
+| `dependencySubstitution { substitute(module("g:a")).using(module("g:b:1.2.3")) }`               | `substitutions = ["g:a=g:b:1.2.3"]`; use a second named install when binaries need separate Maven graphs |
+| A first-party implementation selected per binary                                                  | A `label_flag` with a user-defined transition on a wrapper rule; see [`examples/native/variants`](../examples/native/variants) |
 | `binaries.framework { baseName = "Shared"; isStatic = true }`                                        | `kt_native_framework(name = "Shared", exports = ["//shared"], transitive_exports = False)`; a library of an `export(...)` in the block is one more label in `exports` |
 | The Xcode build phase that embeds the framework (`embedAndSignAppleFrameworkForXcode`)               | `filegroup(output_group = "framework_files")`, `apple_static_framework_import` and `ios_application`; or a build phase of the Xcode project that runs `bazel build` (see [The iOS app](#the-ios-app)) |
 | The `androidApp` module                                                                              | `kt_android_library` and `android_binary`, with `--android_platforms`                                                                                            |
@@ -1420,6 +1477,7 @@ in `.bazelrc` as `--@rules_kotlin//kotlin/settings:<name>=<value>`:
 | `experimental_native_build_tools_api` | `true`  | klib compilations run through the Kotlin Build Tools API; `false` runs the konanc command line. See [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api).                                           |
 | `experimental_native_header_klibs`    | `false` | Each `kt_native_library` also writes a header klib, which the compilations of its dependents read instead of its klib. See [Kotlin/Native](../CompileAvoidance.md#kotlinnative) in the compilation avoidance docs.   |
 | `experimental_native_static_caches`   | `false` | The libraries below a Kotlin/Native link compile into static caches, which the link reads instead of compiling their klibs again. See [Static caches](#static-caches).                                               |
+| `experimental_native_duplicate_declarations` | `error` | Kotlin/Native links fail when konanc reports duplicate top-level declarations; set `warning` to keep the warning. See [Duplicate declarations](#duplicate-declarations). |
 | `kotlin_platform_type`                | `jvm`   | Not for the command line: the Kotlin/Native rules set it to `native` for themselves and their deps, and aliases select on it. See [The Kotlin platform type](kmp_dependencies.md#the-kotlin-platform-type).           |
 
 `@rules_kotlin//kotlin/settings:android` is no build setting but a condition for a `select()`: it
@@ -1472,6 +1530,9 @@ the libraries that depend on it: see [Static caches](#static-caches).
   e.g. `//shared:shared_jvm` or `@kmp_maven//:<lib>.jvm`.
 - konanc, not the analysis, finds two klibs with the same `unique_name` among the deps of a target
   (see [Options, data and inputs](#options-data-and-inputs)).
+- The duplicate declaration guard depends on Kotlin/Native reporting `IR_LINKER_WARNING`: the
+  pinned 2.5.20-dev-5696 does, while 2.4.21 does not. Promoting this warning category can also fail
+  links that produce another `IR_LINKER_WARNING` (see [Duplicate declarations](#duplicate-declarations)).
 - `bazel coverage` instruments the Kotlin code compiled for the JVM and Android, the sources of
   their fragments included; the Kotlin/Native rules do not instrument theirs. A
   `kt_android_local_test` has the coverage provider of rules_android, which does not know
@@ -1506,7 +1567,7 @@ the libraries that depend on it: see [Static caches](#static-caches).
 
 | Example                                   | Shows                                                                                                                                                                                       | Hosts                                                                         |
 |-------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------|
-| [`examples/native`](../examples/native)   | klibs for the host and for every konan target, an executable run end to end, tests, one of them reading a file of its `data`, Linux executables linked for both Linux targets, and a framework and its `framework_files` per Apple target. | Linux x86_64 and macOS arm64, the Apple targets on macOS only.             |
+| [`examples/native`](../examples/native)   | klibs for the host and for every konan target, an executable run end to end, tests, one of them reading a file of its `data`, Linux executables linked for both Linux targets, a framework per Apple target, and a `label_flag` implementation swap in `variants`. | Linux x86_64 and macOS arm64, the Apple targets on macOS only. |
 | [`examples/kmp`](../examples/kmp)         | A `kt_multiplatform_library` for the JVM, Android, the Apple and the Linux targets, with sources of the groups `apple` and `linux` and Gradle's `nonAndroidMain` as the alias `non_android`; a `kt_multiplatform_test` whose common test runs on the JVM, as an Android local test and on the konan target of the host, JVM and native tests that depend on `//shared`, `kotlinx-coroutines-core` from `kmp_maven`, and kotlin-inject components generated by KSP for the JVM, Android and Apple sources. | Linux x86_64 and macOS arm64, the Apple klibs on macOS only; the Bazel of `.bazelversion`. |
 | [`examples/kmp_app`](../examples/kmp_app) | An Android app and an iOS app that share one `kt_multiplatform_library`, laid out like the project of the Kotlin Multiplatform wizard, and a `kt_multiplatform_test` that runs its common tests on the JVM, as an Android local test and, through rules_apple's `ios_unit_test`, in the iOS simulator. | macOS arm64 builds both apps and runs every test, Linux x86_64 builds the Android app and runs the JVM and Android tests; the Bazel of `.bazelversion`. |
 

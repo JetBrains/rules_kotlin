@@ -31,6 +31,7 @@ _DATA_DIR = "%s.konan_data"
 _AUTO_CACHE_DIR = "%s.konan_cache"
 _TEMP_DIR = "%s.konan_tmp"
 _DEBUG_EXECROOT = "/__execroot__"
+_IR_LINKER_WARNING_LEVEL = "-Xwarning-level=IR_LINKER_WARNING:"
 
 _ENV = {
     # As the distribution's bin/run_konan sets it (the in-process compiler also sets it itself).
@@ -392,6 +393,9 @@ def kt_native_link(
     # Light debug info increases the binary size; an Apple dSYM would be empty with the execroot map.
     if dsym == None:
         args.add("-Xadd-light-debug=disable")
+    if (tc.duplicate_declarations == "error" and
+        not any([arg.startswith(_IR_LINKER_WARNING_LEVEL) for arg in extra_args + opts])):
+        args.add(_IR_LINKER_WARNING_LEVEL + "error")
     args.add_all(extra_args)
 
     # konanc needs the included klib as an absolute path, and not also with -l: it would see two
