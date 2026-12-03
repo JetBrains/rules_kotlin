@@ -166,6 +166,15 @@ kt_native_binary(
     module_name = "hello",
 )
 
+# The Apple binary has a reproducible dSYM as a default output and runfile; Linux has none.
+kt_native_binary(
+    name = "hello_debug",
+    srcs = ["Hello.kt"],
+    link_opts = ["-g"],
+    module_name = "hello_debug",
+    deps = [":app"],
+)
+
 sh_test(
     name = "hello_e2e_test",
     srcs = ["run_hello.sh"],

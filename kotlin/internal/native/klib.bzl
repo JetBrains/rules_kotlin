@@ -7,9 +7,10 @@ framework, with the caches of those that have one. The actions are hermetic and 
 - their inputs are only the parts of the distribution their konan target needs (the toolchain's
   compile_inputs), plus the link dependencies of the target when they generate code, and its
   system cache when they use caches;
-- konanc never downloads (airplaneMode) and writes only into the scratch directories next to its
-  output, which the launcher deletes when the tool is done;
-- the paths konanc records (of the sources in a klib, in debug info) are relative to the execroot.
+- konanc never downloads (airplaneMode); the launcher recreates its two scratch directories, or
+  three for a dSYM link, and deletes them when the tool is done;
+- the paths konanc records (of the sources in a klib, in debug info) are independent of the checkout
+  location and sandbox.
 
 The arguments go through a params file, and every path into the output tree in them comes from a
 File, so the actions support path mapping (--experimental_output_paths=strip).
@@ -28,6 +29,8 @@ EXECROOT_PLACEHOLDER = "__EXECROOT__"
 # and follow the output under path mapping.
 _DATA_DIR = "%s.konan_data"
 _AUTO_CACHE_DIR = "%s.konan_cache"
+_TEMP_DIR = "%s.konan_tmp"
+_DEBUG_EXECROOT = "/__execroot__"
 
 _ENV = {
     # As the distribution's bin/run_konan sets it (the in-process compiler also sets it itself).
@@ -110,7 +113,8 @@ def _konanc_args(
         klib_srcs = None,
         cache_abi = None,
         module_name = None,
-        stage_link_deps = False):
+        stage_link_deps = False,
+        dsym = None):
     """The arguments every konanc action starts with: the launcher's own, then the common konanc ones.
 
     Args:
@@ -125,6 +129,7 @@ def _konanc_args(
         the cache to `output`; None for any other action.
       module_name: the module name, or None for none.
       stage_link_deps: whether the launcher stages the link dependencies of the konan target.
+      dsym: the dSYM directory of a link that writes debug symbols, or None.
 
     Returns:
       The Args, to which the caller adds the arguments of its action.
@@ -140,6 +145,9 @@ def _konanc_args(
     args.add("--konan-home", tc.konan_home.path)
     args.add_all("--data-dir", outputs, format_each = _DATA_DIR, expand_directories = False)
     args.add_all("--auto-cache-dir", outputs, format_each = _AUTO_CACHE_DIR, expand_directories = False)
+    if dsym != None:
+        args.add_all("--temp-dir", outputs, format_each = _TEMP_DIR, expand_directories = False)
+        args.add_all("--dsym-output", [dsym], expand_directories = False)
     if stage_link_deps:
         args.add_all([d.path for d in tc.konan_deps.dirs], before_each = "--staged-deps")
 
@@ -166,17 +174,28 @@ def _konanc_args(
 
     # Paths relative to the execroot, independent of the checkout location and the sandbox.
     args.add("-Xklib-relative-path-base=" + EXECROOT_PLACEHOLDER)
-    args.add("-Xdebug-prefix-map=%s=." % EXECROOT_PLACEHOLDER)
+    if dsym != None:
+        args.add("-Xdebug-prefix-map=%s=%s" % (EXECROOT_PLACEHOLDER, _DEBUG_EXECROOT))
+        args.add_all(
+            outputs,
+            format_each = "-Xtemporary-files-dir=" + EXECROOT_PLACEHOLDER + "/" + _TEMP_DIR,
+            expand_directories = False,
+        )
+        args.add_all(["-linker-option", "-oso_prefix", "-linker-option", EXECROOT_PLACEHOLDER + "/"])
+    else:
+        args.add("-Xdebug-prefix-map=%s=." % EXECROOT_PLACEHOLDER)
     return args
 
-def _run_konanc(ctx, tc, *, args, inputs, outputs, mnemonic, progress_message):
+def _run_konanc(ctx, tc, *, args, inputs, outputs, mnemonic, progress_message, env = {}):
     """Registers the konanc action of `args`, which the KonanLauncher of the toolchain runs."""
+    action_env = dict(_ENV, **tc.action_env)
+    action_env.update(env)
     ctx.actions.run(
         executable = tc.launcher,
         arguments = [args],
         inputs = inputs,
         outputs = outputs,
-        env = dict(_ENV, **tc.action_env),
+        env = action_env,
         execution_requirements = dict(_EXECUTION_REQUIREMENTS, **tc.execution_requirements),
         mnemonic = mnemonic,
         progress_message = progress_message,
@@ -337,7 +356,8 @@ def kt_native_link(
         caches = None,
         extra_args = [],
         extra_outputs = [],
-        opts = []):
+        opts = [],
+        dsym = None):
     """Registers the action linking klibs with konanc, for the konan target of the toolchain.
 
     The action stages the link dependencies of the target, which the toolchain must stage (see
@@ -363,13 +383,15 @@ def kt_native_link(
       extra_outputs: the Files konanc writes next to `output`, e.g. the C header of a static library,
         `lib<name>_api.h`.
       opts: more konanc options, after the ones of the rules.
+      dsym: the dSYM directory of a link that writes debug symbols, or None.
     """
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
 
-    args = _konanc_args(ctx, tc, produce = produce, output = output, stage_link_deps = True)
+    args = _konanc_args(ctx, tc, produce = produce, output = output, stage_link_deps = True, dsym = dsym)
 
-    # An Apple link would otherwise also write <output>.dSYM, which is not an output of the action.
-    args.add("-Xadd-light-debug=disable")
+    # Light debug info increases the binary size; an Apple dSYM would be empty with the execroot map.
+    if dsym == None:
+        args.add("-Xadd-light-debug=disable")
     args.add_all(extra_args)
 
     # konanc needs the included klib as an absolute path, and not also with -l: it would see two
@@ -394,7 +416,8 @@ def kt_native_link(
             [main_klib] if main_klib else [],
             transitive = [klib_deps, tc.compile_inputs, tc.konan_deps.files] + cache_inputs,
         ),
-        outputs = [output] + extra_outputs,
+        outputs = [output] + ([dsym] if dsym != None else []) + extra_outputs,
         mnemonic = "KotlinNativeLink",
         progress_message = progress_message,
+        env = {"ZERO_AR_DATE": "1"} if dsym != None else {},
     )

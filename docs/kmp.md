@@ -254,6 +254,12 @@ kt_native_test(
   `link_opts = ["-dead_strip"]` fails with `Invalid argument`. An argument of the linker, one of the
   `linkerOptions` of the Kotlin Toolchain, is the value of the konanc option `-linker-option`:
   `link_opts = ["-linker-option", "-dead_strip"]`.
+- **Debug information.** For an Apple `kt_native_binary` or `kt_native_test`, set
+  `link_opts = ["-g"]` to write `<name>.kexe.dSYM` beside the executable. It is a default output and
+  runfile, and its debug paths are relative to the workspace, so Kotlin stack traces can show
+  source file and line information. Frameworks, XCTest libraries and Linux targets do not get a
+  dSYM. With `experimental_native_static_caches`, the dSYM covers only the code compiled by the
+  link, not code in cached libraries.
 - **Data.** `data` lists the files a `kt_native_binary` or a `kt_native_test` reads when it runs,
   with their own runfiles. They are in its runfiles tree, where `bazel run` and `bazel test` start
   it, a file of the main repository at its path from the root of the workspace: `data_test` of

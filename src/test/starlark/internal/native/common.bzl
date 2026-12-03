@@ -43,6 +43,10 @@ DEPS = PACKAGE + "/testdata/konan_deps"
 DEP_NAMES = ["gcc-fixture", "libffi-fixture", "llvm-fixture"]
 AIRPLANE_MODE = "-Xoverride-konan-properties=airplaneMode=true"
 NO_LIGHT_DEBUG = "-Xadd-light-debug=disable"
+DEBUG_EXECROOT = "/__execroot__"
+DEBUG_PREFIX_MAP = "-Xdebug-prefix-map=__EXECROOT__=" + DEBUG_EXECROOT
+TEMP_DIR_SUFFIX = ".konan_tmp"
+DSYM_SUFFIX = ".dSYM"
 
 # The directory and the one file of the fake system cache of a konan target.
 SYSTEM_CACHE = HOME + "/klib/cache/%s-gSTATIC-system"

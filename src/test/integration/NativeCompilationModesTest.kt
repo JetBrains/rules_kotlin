@@ -3,9 +3,13 @@ package io.bazel.kotlin.integration
 import io.bazel.kotlin.test.BazelIntegrationTestBase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.UUID
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 
@@ -70,6 +74,18 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
           name = "hello",
           srcs = ["Hello.kt"],
           deps = [":app"],
+      )
+
+      kt_native_binary(
+          name = "debug_trace",
+          srcs = ["DebugTrace.kt"],
+          link_opts = ["-g"],
+      )
+
+      kt_native_test(
+          name = "debug_trace_test",
+          srcs = ["DebugTrace.kt", "DebugTraceTest.kt"],
+          link_opts = ["-g"],
       )
 
       # decorate is internal to greeter: with header klibs, the test reads it from a header klib.
@@ -175,7 +191,40 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
         .stdOut
         .toString(UTF_8)
 
+    var previousDebugUuid: String? = null
     for (mode in MODES) {
+      val nonce = UUID.randomUUID().toString()
+      workspace.resolve("DebugTrace.kt").writeText(
+        """
+        fun failWithDebugTrace() {
+            error("debug-$nonce")
+        }
+
+        fun main() {
+            failWithDebugTrace()
+        }
+        """.trimIndent(),
+      )
+      workspace.resolve("DebugTraceTest.kt").writeText(
+        """
+        import kotlin.test.Test
+        import kotlin.test.assertTrue
+
+        class DebugTraceTest {
+            @Test
+            fun caughtExceptionHasSourceLine() {
+                val trace = try {
+                    failWithDebugTrace()
+                    ""
+                } catch (failure: Throwable) {
+                    failure.stackTraceToString()
+                }
+                assertTrue(Regex("DebugTrace\\.kt:\\d+").containsMatchIn(trace), trace)
+            }
+        }
+        """.trimIndent(),
+      )
+
       val flags =
         arrayOf(
           "--jobs=2",
@@ -212,6 +261,81 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
         bazel("run", *flags, "//:hello").trim(),
       )
       bazel("test", *flags, "--test_output=errors", "//:greeter_test")
+
+      bazel("build", *flags, "//:debug_trace", "//:debug_trace_test")
+      val debugBinary = workspace.resolve("bazel-bin/debug_trace.kexe")
+      val debugDsym = workspace.resolve("bazel-bin/debug_trace.kexe.dSYM")
+      if (hostTarget == "macos_arm64") {
+        assertTrue("${mode.name}: dSYM Info.plist", Files.isRegularFile(debugDsym.resolve("Contents/Info.plist")))
+        assertTrue(
+          "${mode.name}: dSYM DWARF binary",
+          Files.isRegularFile(debugDsym.resolve("Contents/Resources/DWARF/debug_trace.kexe")),
+        )
+        assertFalse(
+          "${mode.name}: no dSYM Relocations",
+          Files.exists(debugDsym.resolve("Contents/Resources/Relocations")),
+        )
+
+        val binaryTrace = runFailing(debugBinary)
+        assertTrue("${mode.name}: fresh exception nonce: $binaryTrace", nonce in binaryTrace)
+        assertTrue(
+          "${mode.name}: source line in executable trace: $binaryTrace",
+          DEBUG_SOURCE_LINE.containsMatchIn(binaryTrace),
+        )
+        val uuid = uuidOf(debugBinary)
+        assertNotEquals("${mode.name}: each run has a distinct UUID", previousDebugUuid, uuid)
+        previousDebugUuid = uuid
+
+        val testResult =
+          bazel.run(
+            workspace,
+            "--batch",
+            "--ignore_all_rc_files",
+            "--host_jvm_args=-Djava.net.preferIPv6Addresses=system",
+            "--output_user_root=${root.resolve("bazel")}",
+            "--output_base=${root.resolve("output")}",
+            "test",
+            *flags,
+            "--test_output=all",
+            "//:debug_trace_test",
+          )
+        val testRunfiles = workspace.resolve("bazel-bin/debug_trace_test.kexe.runfiles")
+        assertTrue("${mode.name}: test runfiles tree exists", Files.isDirectory(testRunfiles))
+        val runfilesDsym =
+          Files.walk(testRunfiles).use { paths ->
+            paths
+              .filter { it.fileName?.toString() == "debug_trace_test.kexe.dSYM" }
+              .findFirst()
+              .orElse(null)
+          }
+        assertTrue(
+          "${mode.name}: dSYM is in the test runfiles tree ($testRunfiles)",
+          runfilesDsym != null && Files.isDirectory(runfilesDsym),
+        )
+        if (testResult.isFailure) {
+          val failingRun =
+            bazel.run(
+              workspace,
+              "--batch",
+              "--ignore_all_rc_files",
+              "--host_jvm_args=-Djava.net.preferIPv6Addresses=system",
+              "--output_user_root=${root.resolve("bazel")}",
+              "--output_base=${root.resolve("output")}",
+              "run",
+              *flags,
+              "//:debug_trace",
+            )
+          val runLog = failingRun.exceptionOrNull()?.message.orEmpty()
+          assertTrue(
+            "${mode.name}: neither the caught exception nor failing-run log exposed a source line; " +
+              "test=${testResult.exceptionOrNull()?.message}, run=$runLog",
+            DEBUG_SOURCE_LINE.containsMatchIn(runLog),
+          )
+        }
+      } else {
+        assertFalse("${mode.name}: Linux has no dSYM", Files.exists(debugDsym))
+        assertTrue("${mode.name}: Linux binary exists", Files.isRegularFile(debugBinary))
+      }
 
       val cacheActions =
         actions(
@@ -360,8 +484,24 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
     )
   }
 
+  private fun runFailing(binary: Path): String {
+    val process = ProcessBuilder(binary.toString()).redirectErrorStream(true).start()
+    val output = process.inputStream.readBytes().toString(UTF_8)
+    assertNotEquals("$binary should fail", 0, process.waitFor())
+    return output
+  }
+
+  private fun uuidOf(binary: Path): String {
+    val process = ProcessBuilder("dwarfdump", "--uuid", binary.toString()).redirectErrorStream(true).start()
+    val output = process.inputStream.readBytes().toString(UTF_8)
+    assertEquals("dwarfdump --uuid $binary: $output", 0, process.waitFor())
+    return requireNotNull(UUID_PATTERN.find(output)?.groupValues?.get(1)) { output }
+  }
+
   companion object {
     private const val SETTINGS = "--@rules_kotlin//kotlin/settings"
+    private val DEBUG_SOURCE_LINE = Regex("""DebugTrace\.kt:\d+""")
+    private val UUID_PATTERN = Regex("""UUID: ([A-Fa-f0-9-]+)""")
 
     private val MODES =
       listOf(

@@ -2,8 +2,8 @@
 # Manual check (not a Bazel test): the Kotlin/Native outputs of this example do not depend on the
 # path of the checkout. It copies the example into two directories whose paths differ in length,
 # builds it in each, with an output base of its own and no disk or remote cache, and compares the
-# klibs (the private ones too), the executables and test runners and, on macOS, the frameworks
-# byte for byte. It then builds both again with static caches on, and compares those outputs and
+# klibs (the private ones too), the executables and test runners and, on macOS, the frameworks and
+# dSYMs byte for byte. It then builds both again with static caches on, and compares those outputs and
 # the caches of the libraries (.kncache) with their ABI trees (.kncache_abi), for the konan targets
 # that have caches. It exits with 1 when an output differs.
 # Usage: repro_check.sh (bazelisk or bazel on the PATH; it takes a few minutes)
@@ -26,11 +26,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The klibs, executables, frameworks and static caches under the execroot $1, relative to it,
+# The klibs, executables, dSYMs, frameworks and static caches under the execroot $1, relative to it,
 # without runfiles.
 outputs() {
   (cd "$1" && find bazel-out/ -name '*.runfiles' -prune -o \
-    \( -name '*.framework' -o -name '*.kncache' -o -name '*.kncache_abi' \) -type d -prune -print -o \
+    \( -name '*.framework' -o -name '*.dSYM' -o -name '*.kncache' -o -name '*.kncache_abi' \) -type d -prune -print -o \
     \( -name '*.klib' -o -name '*.kexe' \) -type f -print) | sort
 }
 

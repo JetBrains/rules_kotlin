@@ -34,8 +34,9 @@ import org.jetbrains.kotlin.backend.konan.KonanCompilationException;
  * <p>{@code daemonMain} writes a report of what it gets and sees to the file after {@code -o}: the
  * tool and its arguments, {@code konan.home}, the class loaders, and the dependencies staged in the
  * {@code -Xkonan-data-dir}. Then it prints the text of every {@code -Xfake-diagnostic=<text>} to
- * {@code System.err}, as the compiler prints its diagnostics, and throws a compilation error for
- * {@code -fail} and a crash for {@code -crash}.
+ * {@code System.err}, as the compiler prints its diagnostics, writes a fake dSYM for
+ * {@code -Xfake-dsym=<dir>}, and throws a compilation error for {@code -fail} and a crash for
+ * {@code -crash}.
  */
 public final class MainKt {
   private MainKt() {}
@@ -60,10 +61,29 @@ public final class MainKt {
       } else if (arg.startsWith("-Xauto-cache-dir=")) {
         Path cache = Paths.get(arg.substring("-Xauto-cache-dir=".length()));
         report.add("auto-cache-dir=" + (Files.isDirectory(cache) ? entries(cache).size() + " entries" : "missing"));
+      } else if (arg.startsWith("-Xfake-check-temp-dir=")) {
+        Path tempDir = Paths.get(arg.substring("-Xfake-check-temp-dir=".length()));
+        report.add("temp-dir=" + (Files.isDirectory(tempDir) ? "present" : "missing"));
+        report.add("temp-dir-stale=" + Files.exists(tempDir.resolve("stale")));
       }
     }
     if (output != null) {
       Files.write(output, report, UTF_8);
+    }
+
+    for (String arg : args) {
+      if (arg.startsWith("-Xfake-dsym=")) {
+        Path dsym = Paths.get(arg.substring("-Xfake-dsym=".length()));
+        Path dwarf = dsym.resolve("Contents/Resources/DWARF");
+        Files.createDirectories(dwarf);
+        Files.write(dsym.resolve("Contents/Info.plist"), "fake dSYM".getBytes(UTF_8));
+        Files.write(
+            dwarf.resolve(output == null ? "fake.kexe" : output.getFileName().toString()),
+            "debug symbols".getBytes(UTF_8));
+        Path relocations = dsym.resolve("Contents/Resources/Relocations/aarch64");
+        Files.createDirectories(relocations);
+        Files.write(relocations.resolve("fake.yml"), "relocations".getBytes(UTF_8));
+      }
     }
 
     for (String arg : args) {

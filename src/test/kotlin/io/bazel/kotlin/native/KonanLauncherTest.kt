@@ -101,6 +101,66 @@ class KonanLauncherTest {
   }
 
   @Test
+  fun recreatesAndDeletesTheTempDirectoryAfterTheToolSucceeds() {
+    val stale = Files.createDirectories(execroot.resolve(TEMP_DIR)).resolve("stale")
+    Files.write(stale, "stale".toByteArray(UTF_8))
+
+    val result =
+      launch(
+        "-Xfake-check-temp-dir=${execroot.resolve(TEMP_DIR)}",
+        tempDir = TEMP_DIR,
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(report()).contains("temp-dir=present")
+    assertThat(report()).contains("temp-dir-stale=false")
+    assertThat(Files.exists(execroot.resolve(TEMP_DIR))).isFalse()
+  }
+
+  @Test
+  fun deletesTheTempDirectoryAfterTheToolFails() {
+    val result =
+      launch(
+        "-Xfake-check-temp-dir=${execroot.resolve(TEMP_DIR)}",
+        "-fail",
+        tempDir = TEMP_DIR,
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    assertThat(report()).contains("temp-dir=present")
+    assertThat(Files.exists(execroot.resolve(TEMP_DIR))).isFalse()
+  }
+
+  @Test
+  fun replacesAStaleDsymAndRemovesItsRelocations() {
+    val dsym = execroot.resolve(DSYM_DIR)
+    val stale = Files.createDirectories(dsym.resolve("Contents/Resources/Relocations"))
+      .resolve("stale.yml")
+    Files.write(stale, "stale".toByteArray(UTF_8))
+
+    val result =
+      launch(
+        "-Xfake-dsym=$dsym",
+        dsymOutput = DSYM_DIR,
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(Files.isRegularFile(dsym.resolve("Contents/Info.plist"))).isTrue()
+    assertThat(Files.isRegularFile(dsym.resolve("Contents/Resources/DWARF/report.txt"))).isTrue()
+    assertThat(Files.exists(stale)).isFalse()
+    assertThat(Files.exists(dsym.resolve("Contents/Resources/Relocations"))).isFalse()
+  }
+
+  @Test
+  fun rejectsAKonanSuccessThatWritesNoDsymDebugSymbols() {
+    val result = launch(dsymOutput = DSYM_DIR)
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_INTERNAL_ERROR)
+    assertThat(result.stderr)
+      .contains("konan_launcher: konanc wrote no debug symbols to ${execroot.resolve(DSYM_DIR)}")
+  }
+
+  @Test
   fun compilesAKlibWithKonancWithoutABuildToolsApi() {
     val result =
       compileKlib(
@@ -465,6 +525,17 @@ class KonanLauncherTest {
       listOf("--tool", "konanc") + valid +
         listOf("--cache-output", "a.kncache", "--cache-output", "b.kncache", "--") to
         "--cache-output is given twice",
+      listOf("--tool", "konanc") + valid +
+        listOf("--dsym-output", DSYM_DIR, "--dsym-output", "other.dSYM", "--") to
+        "--dsym-output is given twice",
+      listOf("--tool", "cinterop") + valid + listOf("--dsym-output", DSYM_DIR, "--") to
+        "--dsym-output needs --tool konanc",
+      listOf("--tool", "konanc") + valid +
+        listOf("--klib-output", "out/hello.klib", "--dsym-output", DSYM_DIR, "--") to
+        "--dsym-output and --klib-output are given together",
+      listOf("--tool", "konanc") + valid +
+        listOf("--cache-output", CACHE_DIR, "--dsym-output", DSYM_DIR, "--") to
+        "--dsym-output and --cache-output are given together",
     ).forEach { (args, message) ->
       val result = launchWith(args)
 
@@ -579,10 +650,14 @@ class KonanLauncherTest {
     tool: String = "konanc",
     stagedDeps: List<String> = emptyList(),
     cache: List<String> = emptyList(),
+    tempDir: String? = null,
+    dsymOutput: String? = null,
   ): Result =
     launchWith(
       listOf("--tool", tool, "--konan-home", "dist") +
         listOf("--data-dir", DATA_DIR, "--auto-cache-dir", AUTO_CACHE_DIR) +
+        (tempDir?.let { listOf("--temp-dir", it) } ?: emptyList()) +
+        (dsymOutput?.let { listOf("--dsym-output", it) } ?: emptyList()) +
         stagedDeps.flatMap { listOf("--staged-deps", it) } +
         cache +
         "--" +
@@ -633,6 +708,8 @@ class KonanLauncherTest {
   private companion object {
     const val DATA_DIR = "out/hello.klib.konan_data"
     const val AUTO_CACHE_DIR = "out/hello.klib.konan_cache"
+    const val TEMP_DIR = "out/hello.konan_tmp"
+    const val DSYM_DIR = "out/hello.kexe.dSYM"
     const val CACHE_DIR = "out/greeter.kncache"
     const val CACHE_ABI_DIR = "out/greeter.kncache_abi"
   }

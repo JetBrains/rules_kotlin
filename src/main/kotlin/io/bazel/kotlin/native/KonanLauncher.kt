@@ -38,17 +38,18 @@ import kotlin.system.exitProcess
  *
  * ```
  * --tool konanc|cinterop|klib --konan-home <dir> --data-dir <dir> --auto-cache-dir <dir>
+ *   [--temp-dir <dir>] [--dsym-output <dir>]
  *   [--staged-deps <dir>]...
  *   [--klib-output <file> [--source <file>]... [--btapi-classpath <jar>]...]
  *   [--cache-output <dir> [--cache-abi-output <dir>] [--cache-host <konan target>]]
  *   -- <tool arguments>
  * ```
  *
- * It recreates the action-local konan data and auto-cache directories and links every staged
- * dependency directory into `<data-dir>/dependencies`, listed in the `.extracted` marker there, so
- * the tool finds the link dependencies instead of downloading them. It replaces
- * [EXECROOT_PLACEHOLDER] in the tool arguments with the absolute working directory, and runs the
- * tool in-process: `MainKt.daemonMain` of the compiler jar of the distribution, the entry point
+ * It recreates the action-local konan data and auto-cache directories, and `--temp-dir` when given.
+ * It links every staged dependency directory into `<data-dir>/dependencies`, listed in the
+ * `.extracted` marker there, so the tool finds the link dependencies instead of downloading them. It
+ * replaces [EXECROOT_PLACEHOLDER] in the tool arguments with the absolute working directory, and
+ * runs the tool in-process: `MainKt.daemonMain` of the compiler jar of the distribution, the entry point
  * the Kotlin Gradle plugin uses too, in a class loader isolated from the launcher, with
  * `konan.home` set to the distribution in the sandbox. It deletes the scratch directories when the
  * tool is done. What the tool prints to `System.err`, such as its diagnostics, goes to the error
@@ -65,6 +66,9 @@ import kotlin.system.exitProcess
  * the directory konanc writes them to (`--cache-output`). Once konanc succeeded, the launcher makes
  * the caches there independent of the executor and, with `--cache-host`, of the exec host, and
  * writes what the caches of dependents are built from to `--cache-abi-output` (see [StaticCache]).
+ *
+ * A program link with `--dsym-output` replaces the dSYM directory before konanc runs, requires
+ * debug symbols in it after konanc succeeds, and removes `Contents/Resources/Relocations`.
  *
  * It exits with [EXIT_OK] when the tool succeeds, [EXIT_COMPILATION_ERROR] when the tool reports
  * errors in its input, and [EXIT_INTERNAL_ERROR] for a usage error or a failure of the tool.
@@ -95,6 +99,7 @@ object KonanLauncher {
   private const val USAGE =
     "usage: konan_launcher --tool konanc|cinterop|klib --konan-home <dir> --data-dir <dir> " +
       "--auto-cache-dir <dir> [--staged-deps <dir>]... " +
+      "[--temp-dir <dir>] [--dsym-output <dir>] " +
       "[--klib-output <file> [--source <file>]... [--btapi-classpath <jar>]...] " +
       "[--cache-output <dir> [--cache-abi-output <dir>] [--cache-host <konan target>]] " +
       "-- <tool arguments>"
@@ -142,11 +147,16 @@ object KonanLauncher {
       val konanHome = root.resolve(invocation.konanHome).normalize()
       val compilerJar = konanHome.resolve(COMPILER_JAR)
       require(Files.isRegularFile(compilerJar)) { "no Kotlin/Native compiler at $compilerJar" }
-      scratch = listOf(invocation.dataDir, invocation.autoCacheDir).map { scratchDir(root, it) }
+      scratch =
+        listOf(invocation.dataDir, invocation.autoCacheDir, invocation.tempDir)
+          .filterNotNull()
+          .map { scratchDir(root, it) }
       scratch.forEach { dir ->
         deleteRecursively(dir)
         Files.createDirectories(dir)
       }
+      val dsym = invocation.dsymOutput?.let { outputDir(root, it) }
+      dsym?.let(::deleteRecursively)
       if (invocation.stagedDeps.isNotEmpty()) {
         stage(root, scratch[0], invocation.stagedDeps)
       }
@@ -159,6 +169,17 @@ object KonanLauncher {
           withRelativeErr(root, err) {
             runTool(invocation.tool, toolArgs, konanHome, compilerJar, err)
           }
+        if (exitCode == EXIT_OK && dsym != null) {
+          val dwarf = dsym.resolve("Contents/Resources/DWARF")
+          val hasDebugSymbols =
+            Files.isDirectory(dwarf) &&
+              Files.walk(dwarf).use { files -> files.anyMatch { Files.isRegularFile(it) } }
+          if (!hasDebugSymbols) {
+            err.println("konan_launcher: konanc wrote no debug symbols to $dsym")
+            return EXIT_INTERNAL_ERROR
+          }
+          deleteRecursively(dsym.resolve("Contents/Resources/Relocations"))
+        }
         if (exitCode == EXIT_OK && caches != null) {
           StaticCache.normalize(caches, invocation.cacheHost)
           invocation.cacheAbiOutput?.let {
@@ -294,6 +315,18 @@ object KonanLauncher {
     return dir
   }
 
+  /** An output directory of the action, which must be under (and not be) the working directory. */
+  private fun outputDir(
+    root: Path,
+    path: String,
+  ): Path {
+    val dir = root.resolve(path).normalize()
+    require(dir.startsWith(root) && dir != root) {
+      "the dSYM output $path is not under the working directory $root"
+    }
+    return dir
+  }
+
   /**
    * Links each dependency directory into `<dataDir>/dependencies` under its name, and lists the
    * names in the `.extracted` marker there, which tells konan the dependencies are in place.
@@ -399,6 +432,8 @@ object KonanLauncher {
     val konanHome: String,
     val dataDir: String,
     val autoCacheDir: String,
+    val tempDir: String?,
+    val dsymOutput: String?,
     val stagedDeps: List<String>,
     val klibOutput: String?,
     val sources: List<String>,
@@ -411,7 +446,13 @@ object KonanLauncher {
     companion object {
       private val REQUIRED = listOf("--tool", "--konan-home", "--data-dir", "--auto-cache-dir")
       private val CACHE_DETAILS = listOf("--cache-abi-output", "--cache-host")
-      private val SINGLE_VALUED = REQUIRED + "--klib-output" + "--cache-output" + CACHE_DETAILS
+      private val SINGLE_VALUED =
+        REQUIRED +
+          "--temp-dir" +
+          "--dsym-output" +
+          "--klib-output" +
+          "--cache-output" +
+          CACHE_DETAILS
 
       fun parse(args: List<String>): Invocation {
         val separator = args.indexOf("--")
@@ -449,6 +490,14 @@ object KonanLauncher {
         require(cacheOutput == null || klibOutput == null) {
           "--cache-output and --klib-output are given together"
         }
+        val dsymOutput = values["--dsym-output"]
+        require(dsymOutput == null || tool == KONANC) { "--dsym-output needs --tool $KONANC" }
+        require(dsymOutput == null || klibOutput == null) {
+          "--dsym-output and --klib-output are given together"
+        }
+        require(dsymOutput == null || cacheOutput == null) {
+          "--dsym-output and --cache-output are given together"
+        }
         for (flag in CACHE_DETAILS) {
           require(cacheOutput != null || flag !in values) { "$flag needs --cache-output" }
         }
@@ -457,6 +506,8 @@ object KonanLauncher {
           konanHome = values.getValue("--konan-home"),
           dataDir = values.getValue("--data-dir"),
           autoCacheDir = values.getValue("--auto-cache-dir"),
+          tempDir = values["--temp-dir"],
+          dsymOutput = dsymOutput,
           stagedDeps = stagedDeps,
           klibOutput = klibOutput,
           sources = sources,

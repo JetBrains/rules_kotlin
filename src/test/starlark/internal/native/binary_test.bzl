@@ -14,12 +14,15 @@ load(
     ":common.bzl",
     "AIRPLANE_MODE",
     "BTAPI_RUNTIME",
+    "DEBUG_PREFIX_MAP",
     "DEPS",
     "DEP_NAMES",
+    "DSYM_SUFFIX",
     "HEADER_KLIBS_ATTRS",
     "HOME",
     "NO_LIGHT_DEBUG",
     "PACKAGE",
+    "TEMP_DIR_SUFFIX",
     "argument_after",
     "compile_klib_of",
     "for_target",
@@ -274,6 +277,68 @@ def _test_for_another_target_test_impl(ctx):
 
     return analysistest.end(env)
 
+def _dsym_link_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    link = single_action(env, "KotlinNativeLink")
+    outputs = link.outputs.to_list()
+    asserts.equals(env, 2, len(outputs))
+    binary, dsym = outputs
+    tool = tool_arguments(link.argv)
+
+    asserts.equals(env, binary.basename + DSYM_SUFFIX, dsym.basename)
+    asserts.true(env, dsym.is_directory, dsym.path)
+    asserts.equals(env, [binary.path + TEMP_DIR_SUFFIX], launcher_values(link.argv, "--temp-dir"))
+    asserts.equals(env, [dsym.path], launcher_values(link.argv, "--dsym-output"))
+    asserts.true(env, DEBUG_PREFIX_MAP in tool, "missing debug prefix map: %s" % tool)
+    asserts.true(
+        env,
+        "-Xtemporary-files-dir=__EXECROOT__/" + binary.path + TEMP_DIR_SUFFIX in tool,
+        "missing temporary-files-dir: %s" % tool,
+    )
+    oso_prefix = tool.index("-oso_prefix") if "-oso_prefix" in tool else -1
+    asserts.true(
+        env,
+        oso_prefix >= 1,
+        "missing oso_prefix linker options: %s" % tool,
+    )
+    asserts.equals(
+        env,
+        ["-linker-option", "-oso_prefix", "-linker-option", "__EXECROOT__/"],
+        tool[oso_prefix - 1:oso_prefix + 3],
+    )
+    asserts.false(env, NO_LIGHT_DEBUG in tool, "light debug info was disabled: %s" % tool)
+    asserts.equals(env, "1", link.env.get("ZERO_AR_DATE"), str(link.env))
+    asserts.equals(env, ctx.attr.test_runner, "-generate-test-runner" in tool)
+
+    info = analysistest.target_under_test(env)[DefaultInfo]
+    asserts.equals(env, binary, info.files_to_run.executable)
+    asserts.equals(env, [binary, dsym], info.files.to_list())
+    runfiles = [file.short_path for file in info.default_runfiles.files.to_list()]
+    asserts.true(env, dsym.short_path in runfiles, str(runfiles))
+
+    return analysistest.end(env)
+
+def _no_dsym_link_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    link = single_action(env, "KotlinNativeLink")
+    binary = link.outputs.to_list()[0]
+    tool = tool_arguments(link.argv)
+
+    asserts.equals(env, [binary], link.outputs.to_list())
+    asserts.equals(env, [], launcher_values(link.argv, "--temp-dir"))
+    asserts.equals(env, [], launcher_values(link.argv, "--dsym-output"))
+    asserts.true(env, NO_LIGHT_DEBUG in tool, str(tool))
+    asserts.true(env, "-Xdebug-prefix-map=__EXECROOT__=." in tool, str(tool))
+    asserts.true(env, "-g" in tool, str(tool))
+    asserts.equals(env, None, link.env.get("ZERO_AR_DATE"), str(link.env))
+
+    info = analysistest.target_under_test(env)[DefaultInfo]
+    asserts.equals(env, [binary], info.files.to_list())
+    runfiles = [file.short_path for file in info.default_runfiles.files.to_list()]
+    asserts.false(env, any([path.endswith(DSYM_SUFFIX) for path in runfiles]), str(runfiles))
+
+    return analysistest.end(env)
+
 def _data_test_impl(ctx):
     env = analysistest.begin(ctx)
 
@@ -344,6 +409,15 @@ test_for_another_target_test = analysistest.make(
     _test_for_another_target_test_impl,
     config_settings = for_target("ios_simulator_arm64"),
 )
+dsym_link_test = analysistest.make(
+    _dsym_link_test_impl,
+    attrs = {"test_runner": attr.bool()},
+    config_settings = for_target("ios_simulator_arm64"),
+)
+no_dsym_link_test = analysistest.make(
+    _no_dsym_link_test_impl,
+    config_settings = for_target("linux_arm64"),
+)
 data_test = analysistest.make(_data_test_impl, config_settings = for_target("linux_arm64"))
 test_env_test = analysistest.make(
     _test_env_test_impl,
@@ -379,6 +453,25 @@ def native_binary_test_suite(name):
             tags = ["manual"],
             deps = [":link_greeter_" + target],
         )
+
+    kt_native_binary(
+        name = "debug_hello_ios_simulator_arm64",
+        srcs = ["testdata/main.kt"],
+        link_opts = ["-g"],
+        tags = ["manual"],
+    )
+    kt_native_test(
+        name = "debug_test_ios_simulator_arm64",
+        srcs = ["testdata/greeter.kt"],
+        link_opts = ["-g"],
+        tags = ["manual"],
+    )
+    kt_native_binary(
+        name = "debug_hello_linux_arm64",
+        srcs = ["testdata/main.kt"],
+        link_opts = ["-g"],
+        tags = ["manual"],
+    )
 
     java_library(
         name = "link_plugin_lib",
@@ -570,6 +663,23 @@ def native_binary_test_suite(name):
         target_under_test = ":test_ios_simulator_arm64",
         target_compatible_with = not_on_windows(),
     )
+    dsym_link_test(
+        name = "dsym_binary_link_test",
+        target_under_test = ":debug_hello_ios_simulator_arm64",
+        test_runner = False,
+        target_compatible_with = not_on_windows(),
+    )
+    dsym_link_test(
+        name = "dsym_test_link_test",
+        target_under_test = ":debug_test_ios_simulator_arm64",
+        test_runner = True,
+        target_compatible_with = not_on_windows(),
+    )
+    no_dsym_link_test(
+        name = "no_dsym_link_test",
+        target_under_test = ":debug_hello_linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
     data_test(
         name = "binary_data_test",
         target_under_test = ":data_binary_linux_arm64",
@@ -645,8 +755,11 @@ def native_binary_test_suite(name):
             ":binary_data_test",
             ":binary_options_test",
             ":binary_without_srcs_test",
+            ":dsym_binary_link_test",
+            ":dsym_test_link_test",
             ":link_header_klibs_test",
             ":link_inputs_test",
+            ":no_dsym_link_test",
             ":test_link_header_klibs_test",
             ":test_data_test",
             ":test_env_test",

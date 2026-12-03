@@ -6,6 +6,9 @@ link.bzl). The runner exits with 1 when a test fails. It takes its own options, 
 test sources a kt_multiplatform_test shares compile with the srcs, as K2 fragments (see
 //kotlin/internal/kmp:fragments.bzl).
 
+For an Apple target, `link_opts = ["-g"]` also provides `<name>.kexe.dSYM` as a default output and
+runfile, with debug paths relative to the workspace.
+
 The Kotlin test runner does not read the environment of a Bazel test. The entry point of the test
 is therefore the main function of TestLauncher.kt, a source of the rules that compiles with the
 srcs, as the last of them: it creates TEST_SHARD_STATUS_FILE, selects the tests of
@@ -23,7 +26,7 @@ run on the host.
 load("//kotlin/internal/kmp:fragment.bzl", "KtFragmentInfo")
 load("//kotlin/internal/kmp:fragments.bzl", "collect_fragments")
 load(":cache.bzl", "kt_native_cache_aspect")
-load(":link.bzl", "EXECUTABLE_ATTRS", "LINK_ATTRS", "executable_runfiles", "link_native")
+load(":link.bzl", "EXECUTABLE_ATTRS", "LINK_ATTRS", "declare_dsym", "executable_runfiles", "link_native")
 load(":providers.bzl", "KtKlibInfo")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
 load(":transition.bzl", "kt_native_transition")
@@ -46,10 +49,12 @@ def _kt_native_test_impl(ctx):
         fail("%s: kt_native_test has no sources, in its srcs or its kmp_fragments; its test runner only runs the tests of its own sources" % ctx.label)
 
     binary = ctx.actions.declare_file(ctx.label.name + ".kexe")
+    dsym = declare_dsym(ctx, binary)
     link_native(
         ctx,
         produce = "program",
         output = binary,
+        dsym = dsym,
         extra_deps = ctx.attr.associates,
         friends = [associate[KtKlibInfo].compile_klib for associate in ctx.attr.associates],
         extra_args = ["-generate-test-runner", "-e", _LAUNCHER_MAIN],
@@ -57,7 +62,11 @@ def _kt_native_test_impl(ctx):
         progress_message = "Linking Kotlin/Native test %{label} (" + tc.konan_target + ")",
     )
     return [
-        DefaultInfo(executable = binary, files = depset([binary]), runfiles = executable_runfiles(ctx)),
+        DefaultInfo(
+            executable = binary,
+            files = depset([binary] + ([dsym] if dsym != None else [])),
+            runfiles = executable_runfiles(ctx, dsym),
+        ),
         RunEnvironmentInfo(environment = _expand_env(ctx), inherited_environment = ctx.attr.env_inherit),
     ]
 
@@ -68,7 +77,8 @@ kt_native_test = rule(
     must be staged: see kotlin_native.targets(...). `bazel test` runs the test on the exec host, so the test
     is for the konan target of that host, as it is by default. For another konan target, e.g. with
     `--platforms`, the test runner links but does not run on the host: set `target_compatible_with` on a
-    test to skip it for the platforms it does not run on.
+    test to skip it for the platforms it does not run on. On an Apple target, `link_opts = ["-g"]` also
+    provides `<name>.kexe.dSYM` as a default output and runfile.
 
     The test takes the attributes and the flags of a Bazel test:
     - `env` and `env_inherit` set the environment of its process;

@@ -35,7 +35,10 @@ LINK_ATTRS = dict(TRANSITION_ATTRS, **{
         linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With
         `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which
         are debug code. The caches are compiled with the options of the rules alone: an option that changes the code
-        konanc generates reaches the code the link compiles, not the code of the caches.""",
+        konanc generates reaches the code the link compiles, not the code of the caches. For an Apple `kt_native_binary`
+        or `kt_native_test`, `link_opts = ["-g"]` also writes `<name>.kexe.dSYM` as a default output and runfile, with
+        debug paths relative to the workspace. There is no dSYM for frameworks, XCTest libraries or Linux targets.
+        With static caches, the dSYM covers only code compiled by the link, not cached libraries.""",
     ),
     "module_name": attr.string(
         doc = """The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived
@@ -65,16 +68,32 @@ EXECUTABLE_ATTRS = {
     ),
 }
 
-def executable_runfiles(ctx):
+def declare_dsym(ctx, binary):
+    """Declares the dSYM directory of `binary` when its link writes debug symbols.
+
+    Args:
+      ctx: the context of a `kt_native_binary` or `kt_native_test` rule.
+      binary: the executable file of the rule.
+
+    Returns:
+      The dSYM directory, or None when the link writes none.
+    """
+    tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
+    if tc.is_apple and "-g" in ctx.attr.link_opts:
+        return ctx.actions.declare_directory(binary.basename + ".dSYM", sibling = binary)
+    return None
+
+def executable_runfiles(ctx, dsym = None):
     """The runfiles of an executable of a rule with EXECUTABLE_ATTRS: its data, and the runfiles of its data.
 
     Args:
       ctx: the context of a rule with EXECUTABLE_ATTRS.
+      dsym: the dSYM directory of the executable, or None.
 
     Returns:
       The runfiles.
     """
-    return ctx.runfiles(files = ctx.files.data).merge_all(
+    return ctx.runfiles(files = ctx.files.data + ([dsym] if dsym != None else [])).merge_all(
         [data[DefaultInfo].default_runfiles for data in ctx.attr.data],
     )
 
@@ -101,7 +120,8 @@ def link_native(
         export_klibs = depset(),
         extra_args = [],
         extra_outputs = [],
-        fragments = None):
+        fragments = None,
+        dsym = None):
     """Registers the actions of a linking rule: the compilation of its srcs, if any, and the link.
 
     Args:
@@ -118,6 +138,7 @@ def link_native(
       export_klibs: a depset of klib Files of the deps that a framework exports.
       extra_args: the konanc options of the rule for the link.
       extra_outputs: the Files the link writes next to `output` (see kt_native_link).
+      dsym: the dSYM directory of a link that writes debug symbols, or None.
       fragments: the K2 fragments the srcs refine, from collect_fragments of
         //kotlin/internal/kmp:fragments.bzl, or None. Their sources compile into the private klib
         with the srcs, which may then be empty.
@@ -162,6 +183,7 @@ def link_native(
         extra_args = extra_args,
         extra_outputs = extra_outputs,
         opts = ctx.attr.link_opts,
+        dsym = dsym,
         progress_message = progress_message,
     )
     return main_klib
