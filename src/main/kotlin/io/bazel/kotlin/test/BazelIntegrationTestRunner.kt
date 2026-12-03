@@ -52,10 +52,15 @@ class BazelIntegrationTestRunner : BazelIntegrationTestBase() {
     // avoid maven central rate limits and general network abuse.
     val repositoryCacheFlags = FlagSets(
       listOf(
-        (System.getenv("RULES_KOTLIN_REPOSITORY_CACHE")
-          ?: System.getenv("TMPDIR")
-          ?.let { "$it/.cache/rules_kotlin/integration_repository_cache" })
+        System.getenv("RULES_KOTLIN_REPOSITORY_CACHE")
           ?.let { listOf(Flag("--repository_cache=$it")) }
+          ?: System.getenv("TMPDIR")?.let {
+            listOf(
+              Flag("--repository_cache=$it/.cache/rules_kotlin/integration_repository_cache"),
+              // macOS cleans $TMPDIR file by file, so Bazel may trust a contents-cache entry missing its files.
+              Flag("--repo_contents_cache=", { v -> v >= Version.of(9) }),
+            )
+          }
           ?: emptyList(),
       ),
     )
