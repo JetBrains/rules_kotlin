@@ -1,6 +1,6 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `ff081aa8` (2026-12-01). It covers 48 commits, from `09145518` to `ff081aa8`, on top of upstream master `239007ef`
+Snapshot: `32a75132` (2026-12-03). It covers 50 commits, from `09145518` to `32a75132`, on top of upstream master `239007ef`
 ("Add Kover code coverage support (#1831)"). Together they touch 313 files: 262 added and 51 upstream files modified.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
@@ -304,6 +304,29 @@ upgrade script.
     - `examples/kmp` and `examples/kmp_app` commit `MODULE.bazel.lock` (`.gitignore` negates the two paths) and get
       `exclude/8.x`. `docs/kmp_dependencies.md` has "Resolving into the lockfile" with the stale lockfile, the content
       of the lockfile, the resolver binary and private repositories. `docs/kotlin.md` is unchanged.
+49. `46bbfd32` Record the lockfile facts of kmp_maven in the branch map
+    - This map up to `ff081aa8`, covering `a1295caa` and `ff081aa8`.
+50. `32a75132` Emit reproducible dSYMs for Apple Kotlin/Native programs linked with -g
+    - Revises `8acd01fb` and `b5406adc`. A `kt_native_binary` or `kt_native_test` for an Apple konan target with `-g`
+      in `link_opts` declares `<name>.kexe.dSYM`, a directory next to the `.kexe`, as a default output and a runfile.
+      Every other link registers the action it registered before, with `-Xadd-light-debug=disable`.
+    - `link.bzl`: `declare_dsym(ctx, binary)` (`tc.is_apple and "-g" in ctx.attr.link_opts`), and `dsym` of
+      `link_native` and `executable_runfiles`. `binary.bzl` and `test.bzl` add it to `DefaultInfo.files`.
+    - `klib.bzl`: `dsym` of `kt_native_link` and `_konanc_args`, and `env` of `_run_konanc`. A link with a dSYM passes
+      `--temp-dir <output>.konan_tmp` and `--dsym-output` to the launcher,
+      `-Xdebug-prefix-map=__EXECROOT__=/__execroot__` in place of `=.`,
+      `-Xtemporary-files-dir=__EXECROOT__/<output>.konan_tmp` and
+      `-linker-option -oso_prefix -linker-option __EXECROOT__/`, sets `ZERO_AR_DATE=1`, and omits
+      `-Xadd-light-debug=disable`.
+    - `KonanLauncher` takes `--temp-dir`, a third scratch directory, and `--dsym-output` (with `--tool konanc` only,
+      and not with `--klib-output` or `--cache-output`): it deletes the directory before konanc runs, fails with
+      "konanc wrote no debug symbols to <dir>" when `Contents/Resources/DWARF` has no file, and deletes
+      `Contents/Resources/Relocations`, which holds the absolute path of the binary.
+    - `KonanLauncherTest.kt` with `-Xfake-dsym` and `-Xfake-check-temp-dir` of the fake compiler; `dsym_link_test`
+      (a binary and a test for `ios_simulator_arm64`) and `no_dsym_link_test` (`linux_arm64`) in `binary_test.bzl`;
+      `debug_trace` and `debug_trace_test` in `NativeCompilationModesTest.kt`, whose source has a nonce per run.
+    - `hello_debug` in `examples/native`; `repro_check.sh` compares the `*.dSYM` directories. "Debug information" in
+      `docs/kmp.md`, the docstrings of `link_opts` and of the two rules, and the Kotlin/Native entry of the CHANGELOG.
 
 ## Current public surface
 
@@ -320,6 +343,8 @@ upgrade script.
     credential helper for a resolution, next to the netrc file.
 - `kt_native_test` takes `env` and `env_inherit`, and supports `shard_count` and `bazel test --test_filter` (a regex
   searched in `<suite>#<test>`) through `TestLauncher.kt`, unless `link_opts` sets `-e`.
+- `kt_native_binary` and `kt_native_test` for an Apple konan target with `-g` in `link_opts` also give
+  `<name>.kexe.dSYM`, a directory, as a default output and a runfile.
 - `kt_multiplatform_library` declares `<name>` (an alias), and `<name>_jvm`, `<name>_android` and `<name>_native` (each
   when `platforms` lists the platform). It also declares the private `<name>_fragment_<f>`, `<name>_srcs` and
   `<name>.fragments`. Its `aliases` name sets of listed platforms outside the hierarchy, which take `srcs`, `deps`,
@@ -569,6 +594,18 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     then. `--lockfile_mode=error` is documented for users, and the example lockfiles are checked by hand.
   - `examples/kmp` and `examples/kmp_app` have `exclude/8.x`: Bazel 8 does not read a lockfile of Bazel 9, and
     would resolve again from the network.
+- Debug symbols (`32a75132`):
+  - A dSYM only for an Apple program link with `-g` in `link_opts`, read at analysis like `-opt` in
+    `link_reads_caches`. Not for every Apple link: a default link keeps its arguments and its bytes, and light debug
+    info makes the binary bigger. Not behind `--apple_generate_dsym`.
+  - `-Xadd-light-debug=disable` stays on every link without a dSYM. With the prefix map `=.` the dSYM of such a link
+    would be empty, and it is not an output.
+  - A default output and a runfile, not an output group: the dSYM is beside a binary that Bazel runs.
+  - The four settings of a dSYM link (the stand-in prefix map, the fixed temporary directory, `-oso_prefix` and
+    `ZERO_AR_DATE`) are on that link only. The compile and cache actions keep `=.` and their environment.
+  - The launcher deletes `Relocations` rather than rewriting it.
+  - No dSYM for `kt_native_framework` and `kt_native_xctest_library`, which keep the flag with `-g` too, and none
+    for the Linux targets.
 
 ## Open ends at the snapshot
 
@@ -643,6 +680,18 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `SKILL.md` still lists "Bazel 7, 8 and 9 keep working" without the exception of `kmp_maven`.
   - A Kotlin upgrade refreshes the two committed lockfiles (`scripts/upgrade_kotlin.sh`), which then have to be
     committed with it.
+- Debug symbols (`32a75132`):
+  - With static caches on, the dSYM covers the code the link compiles, not the cached libraries: the cache actions
+    keep the prefix map `=.`. Giving them the stand-in map changes the bytes of every Apple cache, and was not tried
+    for the test bundle of a `kt_native_xctest_library` or an app that links a framework.
+  - It ran on a macOS arm64 host with Bazel 9.3.2. `hello_debug` was built once for `ios_simulator_arm64`; `ios_arm64`,
+    a Linux exec host and `bazel test //src/... //docs/...` on Bazel 7 and 8 were not run. No test links with `-g` and
+    `-opt` together.
+  - `bazel test //examples:native` passed on Bazel 7.x and 8.x; its nested test on Bazel 9.3.2 failed to load
+    `@@platforms//host`. Whether it also fails without the change was not checked.
+  - `debug_trace_test` passes when either the trace of an exception the test catches or the log of a failing
+    `bazel run` has `DebugTrace.kt:<line>`: which of the two a run took is not recorded.
+  - A rule that expects one file from `DefaultInfo.files` of a binary gets the dSYM directory too.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
