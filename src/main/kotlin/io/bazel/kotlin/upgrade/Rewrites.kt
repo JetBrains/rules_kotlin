@@ -104,9 +104,9 @@ object Rewrites {
       .singleOrNull()
       ?: throw UpgradeException("native_compiler.bzl: no single KOTLIN_NATIVE_VERSION assignment")
 
-  /** Release to Maven artifact id to sha256; buildifier writes an empty table as `= {}`. */
+  /** Release to Maven artifact id to sha256. */
   fun nativeBtapi(nativeBzl: String): Map<String, Map<String, String>> =
-    if ("$BTAPI}" in nativeBzl.lines()) emptyMap() else nestedTable(nativeBzl, BTAPI)
+    nestedTable(nativeBzl, BTAPI)
 
   /** Release to exec host to sha256. */
   fun nativePrebuilt(nativeBzl: String): Map<String, Map<String, String>> =
@@ -171,7 +171,7 @@ object Rewrites {
         }
     text = replaceTable(text, PREBUILT, renderNested(prebuilt))
     text = replaceTable(text, LLVM, renderNested(llvm))
-    text = replaceTableOrEmpty(text, BTAPI, renderNested(btapi))
+    text = replaceTable(text, BTAPI, renderNested(btapi))
     val rendered =
       archives.toSortedMap().map { (name, archive) ->
         "    \"$name\": (_DEPS_BASE + \"/${archive.path}\", \"${archive.sha256}\"),"
@@ -376,15 +376,30 @@ object Rewrites {
     return (lines.subList(0, begin + 1) + body + lines.subList(end, lines.size)).joinToString("\n")
   }
 
+  private val DOC_SECTION = Regex("^### Staying on Kotlin (\\S+)$")
+
+  /** The older releases the sections of the [DOC_BEGIN] region of docs/kmp.md cover, in order. */
+  fun documentedReleases(doc: String): List<String> {
+    val lines = doc.lines()
+    val begin = lines.indexOf(DOC_BEGIN)
+    val end = lines.indexOf(DOC_END)
+    if (begin < 0 || end < begin) {
+      throw UpgradeException("docs/kmp.md: no $DOC_BEGIN ... $DOC_END region")
+    }
+    return lines.subList(begin + 1, end).mapNotNull {
+      DOC_SECTION.matchEntire(it)?.groupValues?.get(1)
+    }
+  }
+
   private val RELEASE = Regex("^\\d+\\.\\d+\\.\\d+(-(dev-\\d+|[A-Za-z0-9.]+))?$")
 
   /** Whether [version] names a Kotlin release, e.g. 2.4.21, 2.5.20-RC2, or a dev build. */
   fun isRelease(version: String) = RELEASE.matches(version)
 
   /**
-   * Numeric per component; within the same version, a dev build (e.g. 2.5.20-dev-5696) before a
+   * Numeric per component; within the same version, a dev build (e.g. 2.5.20-dev-7220) before a
    * Beta, a Beta before a release candidate, and a release candidate before the release, each
-   * numeric by the number of its suffix (2.5.20-dev-999 before 2.5.20-dev-5696, -RC before -RC2).
+   * numeric by the number of its suffix (2.5.20-dev-999 before 2.5.20-dev-7220, -RC before -RC2).
    */
   val VERSION_ORDER: Comparator<String> =
     Comparator { a, b ->
@@ -490,31 +505,6 @@ object Rewrites {
     val lines = text.lines()
     val range = tableBody(lines, header)
     return (lines.subList(0, range.first) + body + lines.subList(range.last + 1, lines.size))
-      .joinToString("\n")
-  }
-
-  /** As [replaceTable], with buildifier's one-line `NAME = {}` for an empty table, either way. */
-  private fun replaceTableOrEmpty(
-    text: String,
-    header: String,
-    body: List<String>,
-  ): String {
-    val lines = text.lines()
-    val empty = "$header}"
-    val start =
-      lines.indexOf(empty).takeIf { it >= 0 }
-        ?: return if (body.isEmpty()) {
-          val range = tableBody(lines, header)
-          (lines.subList(0, range.first - 1) + empty + lines.subList(range.last + 2, lines.size))
-            .joinToString("\n")
-        } else {
-          replaceTable(text, header, body)
-        }
-    if (lines.count { it == empty } != 1) {
-      throw UpgradeException("${header.substringBefore(" =")}: no single '$empty'")
-    }
-    val replacement = if (body.isEmpty()) listOf(empty) else listOf(header) + body + "}"
-    return (lines.subList(0, start) + replacement + lines.subList(start + 1, lines.size))
       .joinToString("\n")
   }
 }

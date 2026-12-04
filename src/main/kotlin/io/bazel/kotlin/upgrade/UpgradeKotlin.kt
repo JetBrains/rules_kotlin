@@ -15,8 +15,9 @@ import kotlin.system.exitProcess
  *
  * `--version` rewrites every pin of the release train, `--native-version` the Kotlin/Native pins
  * alone, `--dry-run` lists the files it would change and writes nothing, and `--emit-overrides`
- * prints the root MODULE.bazel snippet that selects a release. See docs/upgrading_kotlin.md;
- * scripts/upgrade_kotlin.sh runs the generators that follow an upgrade.
+ * prints the root MODULE.bazel snippet that selects a release. `--keep` names an older release
+ * that stays: without it, `--version` keeps the current release and `--native-version` none. See
+ * docs/upgrading_kotlin.md; scripts/upgrade_kotlin.sh runs the generators that follow an upgrade.
  */
 object UpgradeKotlin {
   private const val USAGE =

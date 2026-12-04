@@ -179,6 +179,9 @@ _LLVM_MACOS_UNPINNED = "llvm-22-aarch64-macos-essentials-1"
 # A fake dev build rules_kotlin pins nothing for.
 _UNPINNED_DEV_BUILD = "9.9.20-dev-1"
 
+# A release older than the first Kotlin/Native Build Tools API (2.5.20-dev-4986).
+_PRE_BTAPI_RELEASE = "2.4.21"
+
 # The Build Tools API runtime checksums of a version tag, by artifact id.
 _BTAPI_TAG = {
     "kotlin-build-tools-cri-impl": "cri",
@@ -186,18 +189,14 @@ _BTAPI_TAG = {
     "kotlin-daemon-client": "daemon",
 }
 
-# The older release rules_kotlin keeps pinned besides the default one, for root modules that stay
-# on it with kotlin_native.version(...).
-_KEPT_RELEASE = "2.4.21"
-
 _KONAN_PROPERTIES = KONAN_PROPERTIES
 
-# The konan.properties of each exec host's distribution of 2.4.21, which the tests below that name
-# its link dependencies read.
-_KONAN_PROPERTIES_2_4_21 = KONAN_PROPERTIES["2.4.21"]
+# The konan.properties of each exec host's distribution of the default release, which the tests
+# below that name its link dependencies read.
+_KONAN_PROPERTIES_DEFAULT = KONAN_PROPERTIES[KOTLIN_NATIVE_VERSION]
 
 # The konan.properties of the macOS distribution of a release linking with another LLVM.
-_KONAN_PROPERTIES_MACOS_UNPINNED = _KONAN_PROPERTIES_2_4_21["macos-aarch64"].replace(_LLVM_MACOS, _LLVM_MACOS_UNPINNED)
+_KONAN_PROPERTIES_MACOS_UNPINNED = _KONAN_PROPERTIES_DEFAULT["macos-aarch64"].replace(_LLVM_MACOS, _LLVM_MACOS_UNPINNED)
 
 def _native_module(name, is_root, version = None, targets = None):
     return struct(
@@ -229,25 +228,6 @@ def _tables_belong_to_the_default_release_test(ctx):
     asserts.equals(env, sorted(KOTLIN_NATIVE_LLVM.keys()), sorted(_KONAN_PROPERTIES.keys()))
     asserts.false(env, _UNPINNED_RELEASE in KOTLIN_NATIVE_PREBUILT)
     asserts.false(env, _UNPINNED_RELEASE in KOTLIN_NATIVE_LLVM)
-
-    return unittest.end(env)
-
-def _kept_release_stays_pinned_test(ctx):
-    """2.4.21 stays pinned besides the default release, so root modules can keep using it verified."""
-    env = unittest.begin(ctx)
-
-    asserts.true(env, _KEPT_RELEASE in KOTLIN_NATIVE_PREBUILT, "keep the distributions of %s pinned" % _KEPT_RELEASE)
-    asserts.true(env, _KEPT_RELEASE in KOTLIN_NATIVE_LLVM, "keep the LLVM of %s pinned" % _KEPT_RELEASE)
-    asserts.true(env, _KEPT_RELEASE in _KONAN_PROPERTIES, "keep the konan.properties of %s" % _KEPT_RELEASE)
-    asserts.equals(
-        env,
-        {
-            "linux-x86_64": "4935d8c8da90a2d2a8ff51da7d2c264c0d6026e1d35a8f169e218d9209965678",
-            "macos-aarch64": "bf4edb526d91e17d0862102f69250525d788e79011f86c2c64362749adf260ae",
-        },
-        KOTLIN_NATIVE_PREBUILT[_KEPT_RELEASE],
-    )
-    asserts.equals(env, {"linux-x86_64": _LLVM_LINUX, "macos-aarch64": _LLVM_MACOS}, KOTLIN_NATIVE_LLVM[_KEPT_RELEASE])
 
     return unittest.end(env)
 
@@ -287,7 +267,7 @@ def _llvm_follows_the_release_test(ctx):
     env = unittest.begin(ctx)
 
     asserts.equals(env, _LLVM_MACOS, kotlin_native_llvm("macos-aarch64", KOTLIN_NATIVE_VERSION))
-    asserts.equals(env, _LLVM_LINUX, kotlin_native_llvm("linux-x86_64", _KEPT_RELEASE))
+    asserts.equals(env, _LLVM_LINUX, kotlin_native_llvm("linux-x86_64", KOTLIN_NATIVE_VERSION))
     asserts.equals(env, None, kotlin_native_llvm("macos-aarch64", _UNPINNED_RELEASE))
     asserts.equals(env, None, kotlin_native_llvm("linux-x86_64", _UNPINNED_RELEASE))
 
@@ -321,25 +301,25 @@ def _distribution_follows_the_version_kind_test(ctx):
     env = unittest.begin(ctx)
 
     for key in EXEC_HOSTS:
-        release = kotlin_native_distribution(key, "2.4.21", "abc")
+        release = kotlin_native_distribution(key, _UNPINNED_RELEASE, "abc")
         asserts.equals(
             env,
-            ["https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-native-prebuilt-%s-2.4.21.tar.gz" % key],
+            ["https://github.com/JetBrains/kotlin/releases/download/v9.9.0/kotlin-native-prebuilt-%s-9.9.0.tar.gz" % key],
             release.urls,
         )
-        asserts.equals(env, "kotlin-native-prebuilt-%s-2.4.21" % key, release.strip_prefix)
+        asserts.equals(env, "kotlin-native-prebuilt-%s-9.9.0" % key, release.strip_prefix)
         asserts.equals(env, "abc", release.sha256)
 
-        dev = kotlin_native_distribution(key, "2.5.20-dev-5696", "")
+        dev = kotlin_native_distribution(key, _UNPINNED_DEV_BUILD, "")
         asserts.equals(
             env,
             [
                 "https://redirector.kotlinlang.org/maven/dev/org/jetbrains/kotlin/kotlin-native-prebuilt/" +
-                "2.5.20-dev-5696/kotlin-native-prebuilt-2.5.20-dev-5696-%s.tar.gz" % key,
+                "9.9.20-dev-1/kotlin-native-prebuilt-9.9.20-dev-1-%s.tar.gz" % key,
             ],
             dev.urls,
         )
-        asserts.equals(env, "kotlin-native-prebuilt-%s-2.5.20-dev-5696" % key, dev.strip_prefix)
+        asserts.equals(env, "kotlin-native-prebuilt-%s-9.9.20-dev-1" % key, dev.strip_prefix)
         asserts.equals(env, "", dev.sha256)
 
     # Betas and release candidates are GitHub releases.
@@ -353,7 +333,7 @@ def _distribution_follows_the_version_kind_test(ctx):
     return unittest.end(env)
 
 def _btapi_follows_the_release_test(ctx):
-    """A pinned release gets its pinned Build Tools API jars, an unpinned one none unless the tag gives them."""
+    """A pinned release gets its pinned Build Tools API jars, an unpinned one those of the checksums of its tag."""
     env = unittest.begin(ctx)
 
     for version, pinned in KOTLIN_NATIVE_BTAPI.items():
@@ -370,13 +350,10 @@ def _btapi_follows_the_release_test(ctx):
         for artifact, sha256 in _BTAPI_TAG.items():
             asserts.equals(env, sha256, overridden[artifact].sha256, "%s: %s" % (version, artifact))
 
-    # Without a row and without checksums, a release compiles klibs with the konanc command line.
-    for version in [_KEPT_RELEASE, _UNPINNED_RELEASE, _UNPINNED_DEV_BUILD]:
+    # A release without a row needs the checksums of a tag, which give it its runtime: from Maven
+    # Central for a release and from the Kotlin dev Maven repository for a dev build.
+    for version in [_UNPINNED_RELEASE, _UNPINNED_DEV_BUILD]:
         asserts.false(env, version in KOTLIN_NATIVE_BTAPI, version)
-        asserts.equals(env, None, kotlin_native_btapi(version, {}), version)
-
-    # The checksums of a tag give a release without a row its runtime, from Maven Central for a
-    # release and from the Kotlin dev Maven repository for a dev build.
     release = kotlin_native_btapi(_UNPINNED_RELEASE, _BTAPI_TAG)
     asserts.equals(env, sorted([KOTLIN_NATIVE_BTAPI_API] + KOTLIN_NATIVE_BTAPI_RUNTIME), sorted(release.keys()))
     asserts.equals(
@@ -409,17 +386,14 @@ def _btapi_follows_the_release_test(ctx):
         dev[KOTLIN_NATIVE_BTAPI_API].urls,
     )
 
-    # The runtime needs every one of its artifacts.
-    asserts.equals(env, None, kotlin_native_btapi(_UNPINNED_RELEASE, {"kotlin-build-tools-impl": "impl"}))
-
     return unittest.end(env)
 
 def _btapi_tag_problems_test(ctx):
-    """The btapi_sha256 of a tag names every runtime artifact or none, and nothing else."""
+    """The btapi_sha256 of a tag for a pinned release names every runtime artifact or none, and nothing else."""
     env = unittest.begin(ctx)
 
-    asserts.equals(env, [], kotlin_native_btapi_problems({}))
-    asserts.equals(env, [], kotlin_native_btapi_problems(_BTAPI_TAG))
+    asserts.equals(env, [], kotlin_native_btapi_problems(KOTLIN_NATIVE_VERSION, {}))
+    asserts.equals(env, [], kotlin_native_btapi_problems(KOTLIN_NATIVE_VERSION, _BTAPI_TAG))
 
     # The API jar is pinned with the launcher, not per release.
     with_api = dict(_BTAPI_TAG)
@@ -430,7 +404,7 @@ def _btapi_tag_problems_test(ctx):
             "kotlin-build-tools-api is not a Build Tools API runtime artifact " +
             "(kotlin-build-tools-cri-impl, kotlin-build-tools-impl, kotlin-daemon-client)",
         ],
-        kotlin_native_btapi_problems(with_api),
+        kotlin_native_btapi_problems(KOTLIN_NATIVE_VERSION, with_api),
     )
     asserts.equals(
         env,
@@ -438,7 +412,7 @@ def _btapi_tag_problems_test(ctx):
             "the checksum of kotlin-build-tools-cri-impl, kotlin-daemon-client is missing: " +
             "give the one of every runtime artifact, or none",
         ],
-        kotlin_native_btapi_problems({"kotlin-build-tools-impl": "impl"}),
+        kotlin_native_btapi_problems(KOTLIN_NATIVE_VERSION, {"kotlin-build-tools-impl": "impl"}),
     )
     asserts.equals(
         env,
@@ -447,7 +421,7 @@ def _btapi_tag_problems_test(ctx):
             "(kotlin-build-tools-cri-impl, kotlin-build-tools-impl, kotlin-daemon-client)",
             "the checksum of kotlin-build-tools-impl is missing: give the one of every runtime artifact, or none",
         ],
-        kotlin_native_btapi_problems({
+        kotlin_native_btapi_problems(KOTLIN_NATIVE_VERSION, {
             "kotlin-build-tools-cri-impl": "cri",
             "kotlin-daemon-client": "daemon",
             "kotlin-stdlib": "stdlib",
@@ -456,8 +430,55 @@ def _btapi_tag_problems_test(ctx):
 
     return unittest.end(env)
 
+def _btapi_is_required_test(ctx):
+    """A release without pinned Build Tools API checksums needs the ones of every runtime artifact in its tag."""
+    env = unittest.begin(ctx)
+
+    # With the checksums of the tag, a release or a dev build without a row has no problem.
+    for version in [_UNPINNED_RELEASE, _UNPINNED_DEV_BUILD]:
+        asserts.equals(env, [], kotlin_native_btapi_problems(version, _BTAPI_TAG), version)
+
+    # Without them, the problem names what to give and where, the pinned releases and the oldest
+    # Kotlin/Native with a Build Tools API.
+    for version in [_UNPINNED_RELEASE, _UNPINNED_DEV_BUILD, _PRE_BTAPI_RELEASE]:
+        problems = kotlin_native_btapi_problems(version, {})
+        asserts.equals(env, 1, len(problems), version)
+        for expected in [
+            "the checksum of kotlin-build-tools-cri-impl, kotlin-build-tools-impl, kotlin-daemon-client is missing",
+            "every Kotlin/Native release needs its Build Tools API implementation",
+            "pins the one of Kotlin/Native %s only" % ", ".join(sorted(KOTLIN_NATIVE_BTAPI.keys())),
+            "KOTLIN_NATIVE_BTAPI in src/main/starlark/core/repositories/native_compiler.bzl",
+            "btapi_sha256 of kotlin_native.version",
+            "or use a pinned release",
+            "Kotlin/Native older than 2.5.20-dev-4986 has no Build Tools API and is not supported",
+        ]:
+            asserts.true(env, expected in problems[0], "%s: %s in %s" % (version, expected, problems[0]))
+
+    # A tag naming some of the artifacts lacks the others, as no row gives them.
+    problems = kotlin_native_btapi_problems(_UNPINNED_RELEASE, {"kotlin-build-tools-impl": "impl"})
+    asserts.equals(env, 1, len(problems))
+    asserts.true(
+        env,
+        problems[0].startswith("the checksum of kotlin-build-tools-cri-impl, kotlin-daemon-client is missing: every Kotlin/Native release"),
+        problems[0],
+    )
+
+    # An artifact that is no runtime artifact is a problem of its own.
+    with_api = dict(_BTAPI_TAG)
+    with_api[KOTLIN_NATIVE_BTAPI_API] = "api"
+    asserts.equals(
+        env,
+        [
+            "kotlin-build-tools-api is not a Build Tools API runtime artifact " +
+            "(kotlin-build-tools-cri-impl, kotlin-build-tools-impl, kotlin-daemon-client)",
+        ],
+        kotlin_native_btapi_problems(_UNPINNED_RELEASE, with_api),
+    )
+
+    return unittest.end(env)
+
 def _btapi_runtime_holds_the_implementation_test(ctx):
-    """The runtime repository gets the implementation jars of a release, not its API jar, and none of a release without them."""
+    """The runtime repository gets the implementation jars of a release, not its API jar."""
     env = unittest.begin(ctx)
 
     btapi = kotlin_native_btapi(_UNPINNED_DEV_BUILD, _BTAPI_TAG)
@@ -467,28 +488,29 @@ def _btapi_runtime_holds_the_implementation_test(ctx):
     for artifact in KOTLIN_NATIVE_BTAPI_RUNTIME:
         asserts.equals(env, btapi[artifact].urls, runtime.urls[artifact], artifact)
 
-    without = kotlin_native_btapi_runtime(None)
-    asserts.equals(env, {}, without.urls)
-    asserts.equals(env, {}, without.sha256)
+    # The pinned release has a runtime, with the checksum of every jar.
+    pinned = kotlin_native_btapi_runtime(kotlin_native_btapi(KOTLIN_NATIVE_VERSION, {}))
+    asserts.equals(env, sorted(KOTLIN_NATIVE_BTAPI_RUNTIME), sorted(pinned.urls.keys()))
+    asserts.equals(
+        env,
+        {artifact: KOTLIN_NATIVE_BTAPI[KOTLIN_NATIVE_VERSION][artifact] for artifact in KOTLIN_NATIVE_BTAPI_RUNTIME},
+        pinned.sha256,
+    )
 
     return unittest.end(env)
 
 def _btapi_build_file_declares_the_runtime_test(ctx):
-    """The runtime repository BUILD file has a `runtime` filegroup of its jars, empty for a release without them."""
+    """The runtime repository BUILD file has a `runtime` filegroup of its jars."""
     env = unittest.begin(ctx)
 
-    build_file = kotlin_native_btapi_build_file("2.5.20-dev-5696", ["kotlin-daemon-client", "kotlin-build-tools-impl"])
+    build_file = kotlin_native_btapi_build_file(_UNPINNED_DEV_BUILD, ["kotlin-daemon-client", "kotlin-build-tools-impl"])
     for expected in [
         'package(default_visibility = ["//visibility:public"])',
         'name = "runtime"',
         'srcs = [":kotlin-build-tools-impl.jar", ":kotlin-daemon-client.jar"]',
-        "Kotlin/Native 2.5.20-dev-5696",
+        "Kotlin/Native 9.9.20-dev-1",
     ]:
         asserts.true(env, expected in build_file, "%s in %s" % (expected, build_file))
-
-    empty = kotlin_native_btapi_build_file("2.4.21", [])
-    for expected in ['name = "runtime"', "srcs = []", "konanc command line", "Kotlin/Native 2.4.21"]:
-        asserts.true(env, expected in empty, "%s in %s" % (expected, empty))
 
     return unittest.end(env)
 
@@ -534,7 +556,7 @@ def _parser_reads_konan_properties_test(ctx):
     """The parser reads the entries of konan.properties and joins their continued values."""
     env = unittest.begin(ctx)
 
-    properties = parse_konan_properties(_KONAN_PROPERTIES_2_4_21["macos-aarch64"])
+    properties = parse_konan_properties(_KONAN_PROPERTIES_DEFAULT["macos-aarch64"])
     asserts.equals(env, "https://download.jetbrains.com/kotlin/native", properties["dependenciesUrl"])
     asserts.equals(env, "lldb-4-macos", properties["dependencies.macos_arm64"])
     asserts.equals(env, "$toolchainDependency.linux_x64 lldb-4-linux", properties["dependencies.linux_x64"])
@@ -543,7 +565,7 @@ def _parser_reads_konan_properties_test(ctx):
     asserts.equals(env, _LLVM_LINUX, properties["llvm.linux_x64.user"])
     asserts.equals(env, [], [key for key in properties if key.startswith("#")])
 
-    linux = parse_konan_properties(_KONAN_PROPERTIES_2_4_21["linux-x86_64"])
+    linux = parse_konan_properties(_KONAN_PROPERTIES_DEFAULT["linux-x86_64"])
     asserts.equals(env, "$llvm.linux_x64.user", linux["llvmHome.linux_x64"])
     asserts.equals(env, "$llvm.macos_arm64.dev", linux["llvmHome.macos_arm64"])
 
@@ -597,7 +619,7 @@ def _link_dependencies_match_the_table_test(ctx):
                     "%s: %s -> %s" % (version, key, target),
                 )
 
-    linux = parse_konan_properties(_KONAN_PROPERTIES_2_4_21["linux-x86_64"])
+    linux = parse_konan_properties(_KONAN_PROPERTIES_DEFAULT["linux-x86_64"])
     asserts.equals(
         env,
         [_LIBFFI_LINUX, _LLDB_LINUX, _LLVM_LINUX, _GCC_X86_64],
@@ -610,7 +632,7 @@ def _link_dependencies_match_the_table_test(ctx):
         [_GCC_AARCH64, _LIBFFI_LINUX, _LLVM_LINUX, _QEMU_AARCH64],
         konan_link_dependencies(linux, "linux_x64", "linux_arm64"),
     )
-    macos = parse_konan_properties(_KONAN_PROPERTIES_2_4_21["macos-aarch64"])
+    macos = parse_konan_properties(_KONAN_PROPERTIES_DEFAULT["macos-aarch64"])
     asserts.equals(
         env,
         [_GCC_AARCH64, _LIBFFI_MACOS, _LLVM_MACOS],
@@ -647,7 +669,7 @@ def _cross_check_rejects_the_llvm_of_another_release_test(ctx):
     env = unittest.begin(ctx)
 
     properties = parse_konan_properties(_KONAN_PROPERTIES_MACOS_UNPINNED)
-    views = kotlin_native_bundle("macos-aarch64", ["ios_arm64"], "2.4.21").views
+    views = kotlin_native_bundle("macos-aarch64", ["ios_arm64"], KOTLIN_NATIVE_VERSION).views
     asserts.equals(
         env,
         [
@@ -671,7 +693,7 @@ def _cross_check_reports_differences_test(ctx):
     """The cross-check names every dependency konan.properties requires but the bundle lacks, and vice versa."""
     env = unittest.begin(ctx)
 
-    properties = dict(parse_konan_properties(_KONAN_PROPERTIES_2_4_21["macos-aarch64"]))
+    properties = dict(parse_konan_properties(_KONAN_PROPERTIES_DEFAULT["macos-aarch64"]))
     properties["dependencies.macos_arm64"] = "lldb-4-macos lldb-5-macos"
     views = dict(kotlin_native_bundle("macos-aarch64", ["linux_x64", "macos_arm64"]).views)
     views["linux_x64"] = views["linux_x64"] + ["zlib-extra"]
@@ -690,7 +712,7 @@ def _cross_check_needs_the_host_distribution_test(ctx):
     """A bundle checked against another host's distribution reports the LLVM variant that one expects."""
     env = unittest.begin(ctx)
 
-    macos = parse_konan_properties(_KONAN_PROPERTIES_2_4_21["macos-aarch64"])
+    macos = parse_konan_properties(_KONAN_PROPERTIES_DEFAULT["macos-aarch64"])
     views = kotlin_native_bundle("linux-x86_64", ["linux_arm64"]).views
     asserts.equals(
         env,
@@ -730,7 +752,7 @@ def _bundle_stages_the_llvm_of_the_release_test(ctx):
     """A bundle of the pinned release holds its LLVM; one of an unpinned release holds none."""
     env = unittest.begin(ctx)
 
-    ios = kotlin_native_bundle("macos-aarch64", ["ios_arm64", "ios_simulator_arm64"], "2.4.21")
+    ios = kotlin_native_bundle("macos-aarch64", ["ios_arm64", "ios_simulator_arm64"], KOTLIN_NATIVE_VERSION)
     asserts.equals(env, [_LIBFFI_MACOS, _LLVM_MACOS], sorted(ios.archives.keys()))
     asserts.equals(
         env,
@@ -774,7 +796,7 @@ def _config_defaults_test(ctx):
     return unittest.end(env)
 
 def _config_reads_the_btapi_checksums_test(ctx):
-    """The btapi_sha256 of the root tag gives its release a Build Tools API runtime; without it, an unpinned release has none."""
+    """The btapi_sha256 of the root tag gives its release a Build Tools API runtime, a release or a dev build."""
     env = unittest.begin(ctx)
 
     config = collect_kotlin_native_config([
@@ -784,9 +806,11 @@ def _config_reads_the_btapi_checksums_test(ctx):
     for artifact, sha256 in _BTAPI_TAG.items():
         asserts.equals(env, sha256, config.btapi[artifact].sha256, artifact)
 
-    for version in [_KEPT_RELEASE, _UNPINNED_RELEASE]:
-        config = collect_kotlin_native_config([_native_module("root", True, version = [_version_tag(version)])])
-        asserts.equals(env, None, config.btapi, version)
+    config = collect_kotlin_native_config([
+        _native_module("root", True, version = [_version_tag(_UNPINNED_RELEASE, btapi_sha256 = _BTAPI_TAG)]),
+    ])
+    asserts.equals(env, kotlin_native_btapi(_UNPINNED_RELEASE, _BTAPI_TAG), config.btapi)
+    asserts.equals(env, _BTAPI_TAG, kotlin_native_btapi_runtime(config.btapi).sha256)
 
     return unittest.end(env)
 
@@ -798,7 +822,7 @@ def _config_reads_the_root_tags_test(ctx):
         _native_module(
             "root",
             True,
-            version = [_version_tag(_UNPINNED_RELEASE, sha256 = {"macos-aarch64": "abc"})],
+            version = [_version_tag(_UNPINNED_RELEASE, sha256 = {"macos-aarch64": "abc"}, btapi_sha256 = _BTAPI_TAG)],
             targets = [struct(targets = ["macos_arm64", "linux_x64", "linux_x64"])],
         ),
         _native_module("dependency", False),
@@ -826,6 +850,11 @@ def _config_keeps_the_pinned_checksums_test(ctx):
         _native_module("root", True, version = [_version_tag(KOTLIN_NATIVE_VERSION)]),
     ])
     asserts.equals(env, KOTLIN_NATIVE_PREBUILT[KOTLIN_NATIVE_VERSION], config.sha256)
+    asserts.equals(env, KOTLIN_NATIVE_PREBUILT[KOTLIN_NATIVE_VERSION], kotlin_native_prebuilt_sha256(KOTLIN_NATIVE_VERSION))
+    for key in EXEC_HOSTS:
+        asserts.equals(env, 64, len(config.sha256[key]), key)
+        dist = kotlin_native_distribution(key, config.version, config.sha256[key])
+        asserts.equals(env, KOTLIN_NATIVE_PREBUILT[KOTLIN_NATIVE_VERSION][key], dist.sha256, key)
 
     # A checksum of the tag wins over the pinned one of its host only.
     config = collect_kotlin_native_config([
@@ -839,43 +868,12 @@ def _config_keeps_the_pinned_checksums_test(ctx):
 
     return unittest.end(env)
 
-def _config_pins_the_kept_release_test(ctx):
-    """A version tag naming 2.4.21 without checksums gets the pinned ones; a tag checksum still wins."""
-    env = unittest.begin(ctx)
-
-    config = collect_kotlin_native_config([
-        _native_module("root", True, version = [_version_tag(_KEPT_RELEASE)]),
-    ])
-    asserts.equals(env, _KEPT_RELEASE, config.version)
-    asserts.equals(env, KOTLIN_NATIVE_PREBUILT[_KEPT_RELEASE], config.sha256)
-    asserts.equals(env, KOTLIN_NATIVE_PREBUILT[_KEPT_RELEASE], kotlin_native_prebuilt_sha256(_KEPT_RELEASE))
-    for key in EXEC_HOSTS:
-        asserts.equals(env, 64, len(config.sha256[key]), key)
-        dist = kotlin_native_distribution(key, config.version, config.sha256[key])
-        asserts.equals(env, KOTLIN_NATIVE_PREBUILT[_KEPT_RELEASE][key], dist.sha256, key)
-        asserts.equals(
-            env,
-            ["https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-native-prebuilt-%s-2.4.21.tar.gz" % key],
-            dist.urls,
-        )
-
-    config = collect_kotlin_native_config([
-        _native_module("root", True, version = [_version_tag(_KEPT_RELEASE, sha256 = {"linux-x86_64": "abc"})]),
-    ])
-    asserts.equals(
-        env,
-        {"linux-x86_64": "abc", "macos-aarch64": KOTLIN_NATIVE_PREBUILT[_KEPT_RELEASE]["macos-aarch64"]},
-        config.sha256,
-    )
-
-    return unittest.end(env)
-
 def _config_leaves_an_unpinned_release_unverified_test(ctx):
-    """A version tag naming a release without pinned checksums and giving none downloads it unverified."""
+    """A version tag naming a release without pinned checksums and giving none for its distribution downloads it unverified."""
     env = unittest.begin(ctx)
 
     config = collect_kotlin_native_config([
-        _native_module("root", True, version = [_version_tag(_UNPINNED_RELEASE)]),
+        _native_module("root", True, version = [_version_tag(_UNPINNED_RELEASE, btapi_sha256 = _BTAPI_TAG)]),
     ])
     asserts.equals(env, _UNPINNED_RELEASE, config.version)
     asserts.equals(env, {key: "" for key in EXEC_HOSTS}, config.sha256)
@@ -953,13 +951,13 @@ only_apple_platforms_carry_the_apple_vendor_test = unittest.make(_only_apple_pla
 ios_platforms_match_apple_support_test = unittest.make(_ios_platforms_match_apple_support_test)
 apple_support_platforms_satisfy_the_targets_test = unittest.make(_apple_support_platforms_satisfy_the_targets_test)
 tables_belong_to_the_default_release_test = unittest.make(_tables_belong_to_the_default_release_test)
-kept_release_stays_pinned_test = unittest.make(_kept_release_stays_pinned_test)
 deps_cover_every_exec_host_target_test = unittest.make(_deps_cover_every_exec_host_target_test)
 llvm_follows_the_release_test = unittest.make(_llvm_follows_the_release_test)
 archives_are_pinned_test = unittest.make(_archives_are_pinned_test)
 distribution_follows_the_version_kind_test = unittest.make(_distribution_follows_the_version_kind_test)
 btapi_follows_the_release_test = unittest.make(_btapi_follows_the_release_test)
 btapi_tag_problems_test = unittest.make(_btapi_tag_problems_test)
+btapi_is_required_test = unittest.make(_btapi_is_required_test)
 btapi_runtime_holds_the_implementation_test = unittest.make(_btapi_runtime_holds_the_implementation_test)
 btapi_build_file_declares_the_runtime_test = unittest.make(_btapi_build_file_declares_the_runtime_test)
 parser_follows_java_properties_test = unittest.make(_parser_follows_java_properties_test)
@@ -978,7 +976,6 @@ config_defaults_test = unittest.make(_config_defaults_test)
 config_reads_the_btapi_checksums_test = unittest.make(_config_reads_the_btapi_checksums_test)
 config_reads_the_root_tags_test = unittest.make(_config_reads_the_root_tags_test)
 config_keeps_the_pinned_checksums_test = unittest.make(_config_keeps_the_pinned_checksums_test)
-config_pins_the_kept_release_test = unittest.make(_config_pins_the_kept_release_test)
 config_leaves_an_unpinned_release_unverified_test = unittest.make(_config_leaves_an_unpinned_release_unverified_test)
 config_stages_no_target_on_request_test = unittest.make(_config_stages_no_target_on_request_test)
 compiler_build_file_declares_the_trees_test = unittest.make(_compiler_build_file_declares_the_trees_test)
@@ -995,13 +992,13 @@ def native_repositories_test_suite(name):
         ios_platforms_match_apple_support_test,
         apple_support_platforms_satisfy_the_targets_test,
         tables_belong_to_the_default_release_test,
-        kept_release_stays_pinned_test,
         deps_cover_every_exec_host_target_test,
         llvm_follows_the_release_test,
         archives_are_pinned_test,
         distribution_follows_the_version_kind_test,
         btapi_follows_the_release_test,
         btapi_tag_problems_test,
+        btapi_is_required_test,
         btapi_runtime_holds_the_implementation_test,
         btapi_build_file_declares_the_runtime_test,
         parser_follows_java_properties_test,
@@ -1020,7 +1017,6 @@ def native_repositories_test_suite(name):
         config_reads_the_btapi_checksums_test,
         config_reads_the_root_tags_test,
         config_keeps_the_pinned_checksums_test,
-        config_pins_the_kept_release_test,
         config_leaves_an_unpinned_release_unverified_test,
         config_stages_no_target_on_request_test,
         compiler_build_file_declares_the_trees_test,

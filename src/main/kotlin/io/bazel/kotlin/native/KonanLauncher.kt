@@ -58,9 +58,11 @@ import kotlin.system.exitProcess
  *
  * A klib compilation gives its output (`--klib-output`, with `--tool konanc` only) and its sources
  * apart from the konanc flags, and both entry points get the absolute paths of a [KlibCompilation].
- * With the jars of a Kotlin/Native Build Tools API implementation (`--btapi-classpath`), it runs a
- * `NativeKlibCompilationOperation` of the Build Tools API in-process ([BtapiKlibCompiler]);
- * otherwise `daemonMain` compiles it with `-produce library`, the flags, `-o` and the sources.
+ * With the jars of the Kotlin/Native Build Tools API implementation of the release
+ * (`--btapi-classpath`), it runs a `NativeKlibCompilationOperation` of the Build Tools API
+ * in-process ([BtapiKlibCompiler]). Without them, which is how the rules run it when the build
+ * setting `experimental_native_build_tools_api` is off, `daemonMain` compiles it with
+ * `-produce library`, the flags, `-o` and the sources.
  *
  * An action that builds static caches (`-produce static_cache`, with `--tool konanc` only) names
  * the directory konanc writes them to (`--cache-output`). Once konanc succeeded, the launcher makes

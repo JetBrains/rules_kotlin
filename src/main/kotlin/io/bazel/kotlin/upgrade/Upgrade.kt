@@ -24,8 +24,8 @@ class Upgrade(
    * [version]: the JVM compiler, the Build Tools API, and Kotlin/Native unless rules_kotlin pins a
    * newer one (see [planNative]), which stays as it is.
    *
-   * @param keep the older releases that stay pinned for Kotlin/Native and in the docs; by default
-   *   the current release.
+   * @param keep the older releases that stay in the docs, and pinned for Kotlin/Native if they
+   *   have a Kotlin/Native Build Tools API; by default the current release.
    */
   fun plan(
     version: String,
@@ -37,13 +37,21 @@ class Upgrade(
     releases.forEach(::checkRelease)
     val pinnedNative = Rewrites.nativeVersion(files.native)
     val movesNative = Rewrites.VERSION_ORDER.compare(version, pinnedNative) >= 0
-    if (movesNative) checkNativeDefault(version)
+    if (movesNative) KotlinRelease.checkNativeBtapi(version)
+    // A kept release without a Kotlin/Native Build Tools API stays for the JVM compiler only.
+    val nativeReleases = releases.filter(KotlinRelease::hasNativeBtapi)
 
     val konanHosts = Rewrites.konanHosts(files.targets)
     val metadata = releases.associateWith { source.release(it, konanHosts.keys) }
     val native =
       if (movesNative) {
-        planNativeFiles(files, version, releases, konanHosts).files
+        (releases - nativeReleases.toSet()).forEach {
+          log(
+            "Kotlin/Native $it has no Build Tools API: Kotlin $it is kept for the JVM compiler, " +
+              "with Kotlin/Native $version",
+          )
+        }
+        planNativeFiles(files, version, nativeReleases, konanHosts)
       } else {
         log(
           "Kotlin/Native stays on $pinnedNative, which is newer than $version: " +
@@ -51,8 +59,9 @@ class Upgrade(
         )
         emptyMap()
       }
+    val nativeDefault = if (movesNative) version else pinnedNative
     val nativePinned =
-      if (movesNative) releases.toSet() else Rewrites.nativePrebuilt(files.native).keys
+      if (movesNative) nativeReleases.toSet() else Rewrites.nativePrebuilt(files.native).keys
 
     val target = metadata.getValue(version)
     val level = Rewrites.languageLevel(version)
@@ -61,7 +70,7 @@ class Upgrade(
       Rewrites.rewriteDocRegion(
         files.read(KMP_DOC),
         older.joinToString("\n") {
-          docSection(version, metadata.getValue(it), it in nativePinned)
+          docSection(version, metadata.getValue(it), nativeDefault, it in nativePinned)
         },
       )
     // Kotlin/Native follows the release train again: the sections above cover the kept releases.
@@ -86,42 +95,51 @@ class Upgrade(
    * The new content of each changed file, by workspace-relative path, for Kotlin/Native [version]
    * alone, a release or a dev build: the Kotlin/Native tables of native_compiler.bzl, the
    * konan.properties excerpts of the tests, and the Kotlin/Native region of docs/kmp.md. [version]
-   * must have a Kotlin/Native Build Tools API, which is checked before anything is downloaded.
+   * and every kept release must have a Kotlin/Native Build Tools API, which is checked before
+   * anything is read. The sections of the older releases docs/kmp.md has for the JVM compiler follow
+   * the new tables.
    *
-   * @param keep the older Kotlin/Native releases that stay pinned and documented; by default the
-   *   current release of the JVM compiler.
+   * @param keep the older Kotlin/Native releases that stay pinned and documented; by default none.
    */
   fun planNative(
     version: String,
     keep: List<String> = emptyList(),
   ): Map<String, String> {
     val files = Checkout(workspace)
-    val releases =
-      (listOf(version) + keep.ifEmpty { listOf(Rewrites.currentRelease(files.versions)) })
-        .distinct()
+    val releases = (listOf(version) + keep).distinct()
     releases.forEach(::checkRelease)
-    checkNativeDefault(version)
+    releases.forEach(KotlinRelease::checkNativeBtapi)
 
-    val plan = planNativeFiles(files, version, releases, Rewrites.konanHosts(files.targets))
+    val konanHosts = Rewrites.konanHosts(files.targets)
+    // The sections of the older releases say whether the Kotlin/Native tables pin them, and name
+    // the default. Their metadata is read before the distributions, which are large downloads.
+    val documented =
+      Rewrites.documentedReleases(files.read(KMP_DOC)).map { source.release(it, konanHosts.keys) }
+    val native = planNativeFiles(files, version, releases, konanHosts)
     val older = releases.filter { it != version }.sortedWith(Rewrites.VERSION_ORDER.reversed())
-    val doc =
+    var doc =
       Rewrites.rewriteDocRegion(
         files.read(KMP_DOC),
-        older.joinToString("\n") { nativeDocSection(version, plan.releases.getValue(it)) },
+        older.joinToString("\n") { nativeDocSection(version, it) },
         Rewrites.NATIVE_DOC_BEGIN,
         Rewrites.NATIVE_DOC_END,
       )
-    return (plan.files + (KMP_DOC to doc)).filter { (path, content) -> files.read(path) != content }
+    if (documented.isNotEmpty()) {
+      val current = Rewrites.currentRelease(files.versions)
+      doc =
+        Rewrites.rewriteDocRegion(
+          doc,
+          documented.joinToString("\n") {
+            docSection(current, it, version, it.version in releases)
+          },
+        )
+    }
+    return (native + (KMP_DOC to doc)).filter { (path, content) -> files.read(path) != content }
   }
 
-  /** The new Kotlin/Native files, and the metadata of [releases] they pin. */
-  private class NativePlan(
-    val files: Map<String, String>,
-    val releases: Map<String, NativeRelease>,
-  )
-
   /**
-   * Pins exactly [releases] in the Kotlin/Native tables, [default] as KOTLIN_NATIVE_VERSION, after
+   * The new Kotlin/Native files, by workspace-relative path: they pin exactly [releases] in the
+   * Kotlin/Native tables, [default] as KOTLIN_NATIVE_VERSION, after
    * checking the published checksums against the pinned ones and the `konan.properties` of every
    * distribution against KOTLIN_NATIVE_DEPS.
    */
@@ -130,7 +148,7 @@ class Upgrade(
     default: String,
     releases: List<String>,
     konanHosts: Map<String, String>,
-  ): NativePlan {
+  ): Map<String, String> {
     val deps = Rewrites.nativeDeps(files.native)
     if (deps.keys != konanHosts.keys) {
       throw UpgradeException(
@@ -156,9 +174,6 @@ class Upgrade(
           problems += "KOTLIN_NATIVE_BTAPI pins $it for $release, published: ${data.btapiSha256}"
         }
       }
-    }
-    if (metadata.getValue(default).btapiSha256 == null) {
-      problems += "Kotlin/Native $default publishes no Build Tools API"
     }
     fail(problems)
 
@@ -229,25 +244,17 @@ class Upgrade(
       }
     val excerpts =
       properties.mapValues { (_, hosts) -> hosts.mapValues { it.value.excerpt(excerptHosts) } }
-    val btapi =
-      metadata.entries
-        .mapNotNull { (release, data) -> data.btapiSha256?.let { release to it } }
-        .toMap()
-    return NativePlan(
-      files =
-        mapOf(
-          NATIVE to
-            Rewrites.rewriteNative(
-              files.native,
-              default,
-              metadata.mapValues { it.value.prebuiltSha256 },
-              llvm,
-              btapi,
-              newArchives,
-            ),
-          KONAN_TESTDATA to Rewrites.rewriteKonanTestdata(files.read(KONAN_TESTDATA), excerpts),
+    return mapOf(
+      NATIVE to
+        Rewrites.rewriteNative(
+          files.native,
+          default,
+          metadata.mapValues { it.value.prebuiltSha256 },
+          llvm,
+          metadata.mapValues { it.value.btapiSha256 },
+          newArchives,
         ),
-      releases = metadata,
+      KONAN_TESTDATA to Rewrites.rewriteKonanTestdata(files.read(KONAN_TESTDATA), excerpts),
     )
   }
 
@@ -266,8 +273,10 @@ class Upgrade(
   }
 
   /**
-   * The root MODULE.bazel snippet that selects [version], with every checksum. A release this
-   * checkout pins must match the published checksums.
+   * The root MODULE.bazel snippet that selects [version], with every checksum: for the JVM compiler
+   * and the Build Tools API implementation, and for Kotlin/Native if the Kotlin/Native tables pin
+   * [version]; otherwise Kotlin/Native stays on the default. A release this checkout pins must
+   * match the published checksums.
    */
   fun overrides(version: String): String {
     checkRelease(version)
@@ -281,14 +290,13 @@ class Upgrade(
         problems += "versions.bzl pins other checksums for $version than the release publishes"
       }
     }
-    Rewrites.nativePrebuilt(files.native)[version]?.let {
-      if (it != release.nativePrebuiltSha256) {
-        problems += "KOTLIN_NATIVE_PREBUILT pins $it for $version, published: " +
-          "${release.nativePrebuiltSha256}"
-      }
+    val nativePinned = Rewrites.nativePrebuilt(files.native)[version]
+    if (nativePinned != null && nativePinned != release.nativePrebuiltSha256) {
+      problems += "KOTLIN_NATIVE_PREBUILT pins $nativePinned for $version, published: " +
+        "${release.nativePrebuiltSha256}"
     }
     fail(problems)
-    return overridesSnippet(release)
+    return overridesSnippet(release, native = nativePinned != null)
   }
 
   /**
@@ -437,17 +445,6 @@ class Upgrade(
       if (!Rewrites.isRelease(version)) throw UpgradeException("$version is not a Kotlin release")
     }
 
-    /** The default Kotlin/Native release needs a Build Tools API: the launcher compiles with it. */
-    private fun checkNativeDefault(version: String) {
-      if (!KotlinRelease.hasNativeBtapi(version)) {
-        throw UpgradeException(
-          "Kotlin/Native $version has no Build Tools API, which rules_kotlin compiles klibs " +
-            "with: the default Kotlin/Native release must be ${KotlinRelease.FIRST_NATIVE_BTAPI} " +
-            "or newer; keep $version with --keep instead",
-        )
-      }
-    }
-
     private fun <T> await(future: CompletableFuture<T>): T =
       try {
         future.get()
@@ -488,18 +485,25 @@ class Upgrade(
       if (problems.isNotEmpty()) throw UpgradeException(problems.joinToString("\n"))
     }
 
-    fun overridesSnippet(release: KotlinRelease): String {
+    /** @param native whether the snippet selects Kotlin/Native [release] too. */
+    fun overridesSnippet(
+      release: KotlinRelease,
+      native: Boolean,
+    ): String {
       val v = release.version
       val btapi =
         KotlinRelease.BTAPI_IMPL_ARTIFACTS.keys.joinToString("") {
           "    ${it}_sha256 = \"${release.btapiImplSha256.getValue(it)}\",\n"
         }
-      val native =
-        release.nativePrebuiltSha256.toSortedMap().entries.joinToString("") { (host, sha256) ->
-          "        \"$host\": \"$sha256\",\n"
+      val selected =
+        if (native) {
+          "the JVM compiler, the Build Tools API implementation and Kotlin/Native"
+        } else {
+          "the JVM compiler and the Build Tools API implementation"
         }
-      return """
-        |# Kotlin $v: the JVM compiler, the Build Tools API implementation and Kotlin/Native.
+      val jvm =
+        """
+        |# Kotlin $v: $selected.
         |# Generated by `scripts/upgrade_kotlin.sh`.
         |kotlin_release = use_extension("$BZLMOD_SETUP", "rules_kotlin_extensions")
         |kotlin_release.kotlinc_version(
@@ -512,10 +516,19 @@ class Upgrade(
         |${btapi.trimEnd('\n')}
         |)
         |
+        """.trimMargin()
+      if (!native) return jvm
+      val prebuilt =
+        release.nativePrebuiltSha256.toSortedMap().entries.joinToString("") { (host, sha256) ->
+          "        \"$host\": \"$sha256\",\n"
+        }
+      return jvm +
+        """
+        |
         |kotlin_native_release = use_extension("$NATIVE_EXTENSION", "kotlin_native")
         |kotlin_native_release.version(
         |    sha256 = {
-        |${native.trimEnd('\n')}
+        |${prebuilt.trimEnd('\n')}
         |    },
         |    version = "$v",
         |)
@@ -523,70 +536,72 @@ class Upgrade(
         """.trimMargin()
     }
 
-    /** @param nativePinned whether the Kotlin/Native tables pin [release]. */
+    /**
+     * @param nativeDefault the Kotlin/Native release rules_kotlin defaults to.
+     * @param nativePinned whether the Kotlin/Native tables pin [release], which its section then
+     *   selects; otherwise Kotlin/Native stays on [nativeDefault].
+     */
     private fun docSection(
       current: String,
       release: KotlinRelease,
+      nativeDefault: String,
       nativePinned: Boolean,
     ): String {
+      val v = release.version
       val currentLevel = Rewrites.languageLevel(current)
-      val level = Rewrites.languageLevel(release.version)
-      val pins =
+      val level = Rewrites.languageLevel(v)
+      val selection =
         if (nativePinned) {
-          "rules_kotlin pins the Kotlin/Native distributions and\n|the LLVM of ${release.version}."
+          "$v selects it for the JVM compiler, the Build Tools API implementation and\n" +
+            "|Kotlin/Native in its `MODULE.bazel`; rules_kotlin pins the Kotlin/Native " +
+            "distributions and\n|the LLVM of $v."
         } else {
-          "rules_kotlin does not pin the Kotlin/Native\n|distributions of ${release.version}, " +
-            "whose checksums the snippet gives, nor its LLVM."
+          val reason =
+            if (KotlinRelease.hasNativeBtapi(v)) {
+              "rules_kotlin\n|does not pin Kotlin/Native $v."
+            } else {
+              "Kotlin/Native\n|$v has no Build Tools API, which rules_kotlin compiles klibs with."
+            }
+          "$v selects it for the JVM compiler and the Build Tools API implementation in its\n" +
+            "|`MODULE.bazel`. Kotlin/Native stays on $nativeDefault, the default: $reason"
         }
       return """
-        |### Staying on Kotlin ${release.version}
+        |### Staying on Kotlin $v
         |
         |rules_kotlin defaults to Kotlin $current. A root module that stays on Kotlin
-        |${release.version} selects it for the JVM compiler, the Build Tools API implementation and
-        |Kotlin/Native in its `MODULE.bazel`; $pins
+        |$selection
         |
         |```starlark
-        |${overridesSnippet(release).trimEnd('\n')}
+        |${overridesSnippet(release, nativePinned).trimEnd('\n')}
         |```
         |
         |A toolchain that sets no `api_version` or `language_version`, such as the default one, then
-        |compiles at version $level, the one of Kotlin ${release.version}, instead of $currentLevel,
+        |compiles at version $level, the one of Kotlin $v, instead of $currentLevel,
         |which that compiler treats as experimental. A toolchain that sets them keeps its values.
         |
         |The Build Tools API jar stays the one of $current: the worker of rules_kotlin is compiled
         |against it, and it runs implementations from three version lines back, so the
-        |`btapi_impl` record above runs the compiler of ${release.version}.
+        |`btapi_impl` record above runs the compiler of $v.
         |
         """.trimMargin()
     }
 
     private fun nativeDocSection(
       default: String,
-      release: NativeRelease,
-    ): String {
-      val v = release.version
-      val compilation =
-        if (release.btapiSha256 != null) {
-          "Its klibs compile with its Kotlin/Native Build Tools API, as those of $default do."
-        } else {
-          "It has no Kotlin/Native Build Tools API: its klibs compile with the konanc command\n" +
-            "|line, whatever `experimental_native_build_tools_api` says."
-        }
-      return """
-        |### Staying on Kotlin/Native $v
-        |
-        |rules_kotlin defaults to Kotlin/Native $default. A root module that stays on Kotlin/Native
-        |$v selects it in its `MODULE.bazel`; rules_kotlin pins the distributions and the LLVM of
-        |$v, so the tag needs no checksums.
-        |
-        |```starlark
-        |kotlin_native = use_extension("$NATIVE_EXTENSION", "kotlin_native")
-        |kotlin_native.version(version = "$v")
-        |```
-        |
-        |$compilation
-        |
-        """.trimMargin()
-    }
+      version: String,
+    ): String =
+      """
+      |### Staying on Kotlin/Native $version
+      |
+      |rules_kotlin defaults to Kotlin/Native $default. A root module that stays on Kotlin/Native
+      |$version selects it in its `MODULE.bazel`; rules_kotlin pins the distributions, the LLVM
+      |and the Kotlin/Native Build Tools API of $version, so the tag needs no checksums.
+      |
+      |```starlark
+      |kotlin_native = use_extension("$NATIVE_EXTENSION", "kotlin_native")
+      |kotlin_native.version(version = "$version")
+      |```
+      |
+      """.trimMargin()
   }
 }

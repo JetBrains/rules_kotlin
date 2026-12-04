@@ -264,6 +264,13 @@ class ParsersTest {
     assertThat(KotlinRelease.hasNativeBtapi("2.5.20-Beta1")).isTrue()
     assertThat(KotlinRelease.hasNativeBtapi("2.5.20-dev-4985")).isFalse()
     assertThat(KotlinRelease.hasNativeBtapi("2.4.21")).isFalse()
+    KotlinRelease.checkNativeBtapi(KotlinRelease.FIRST_NATIVE_BTAPI)
+    assertThat(
+      assertThrows(UpgradeException::class.java) { KotlinRelease.checkNativeBtapi("2.4.21") },
+    ).hasMessageThat().isEqualTo(
+      "Kotlin/Native 2.4.21 has no Build Tools API, which rules_kotlin compiles klibs with: " +
+        "it pins Kotlin/Native 2.5.20-dev-4986 or newer only",
+    )
   }
 
   @Test
@@ -284,9 +291,9 @@ class ParsersTest {
       "https://redirector.kotlinlang.org/maven/dev/org/jetbrains/kotlin/kotlin-native-prebuilt/" +
         "2.5.20-dev-5696/kotlin-native-prebuilt-2.5.20-dev-5696-macos-aarch64.tar.gz",
     )
-    assertThat(HttpReleaseSource.nativeUrl("2.4.21", "linux-x86_64")).isEqualTo(
-      "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/" +
-        "kotlin-native-prebuilt-linux-x86_64-2.4.21.tar.gz",
+    assertThat(HttpReleaseSource.nativeUrl("9.1.20", "linux-x86_64")).isEqualTo(
+      "https://github.com/JetBrains/kotlin/releases/download/v9.1.20/" +
+        "kotlin-native-prebuilt-linux-x86_64-9.1.20.tar.gz",
     )
   }
 
@@ -294,18 +301,22 @@ class ParsersTest {
   fun `given native_compiler bzl when its Kotlin Native pins are rewritten then they read back`() {
     val bzl =
       listOf(
-        "KOTLIN_NATIVE_VERSION = \"2.4.21\"",
+        "KOTLIN_NATIVE_VERSION = \"9.1.10\"",
         "",
         "KOTLIN_NATIVE_PREBUILT = {",
-        "    \"2.4.21\": {",
+        "    \"9.1.10\": {",
         "        \"linux-x86_64\": \"$hash\",",
         "    },",
         "}",
         "",
-        "KOTLIN_NATIVE_BTAPI = {}",
+        "KOTLIN_NATIVE_BTAPI = {",
+        "    \"9.1.10\": {",
+        "        \"kotlin-build-tools-api\": \"$hash\",",
+        "    },",
+        "}",
         "",
         "KOTLIN_NATIVE_LLVM = {",
-        "    \"2.4.21\": {",
+        "    \"9.1.10\": {",
         "        \"linux-x86_64\": \"llvm-21-x\",",
         "    },",
         "}",
@@ -319,51 +330,82 @@ class ParsersTest {
     val prebuilt = Rewrites.nativePrebuilt(bzl)
     val llvm = Rewrites.nativeLlvm(bzl)
     val archives = Rewrites.nativeArchives(bzl)
-    assertThat(Rewrites.nativeVersion(bzl)).isEqualTo("2.4.21")
-    assertThat(Rewrites.nativeBtapi(bzl)).isEmpty()
+    assertThat(Rewrites.nativeVersion(bzl)).isEqualTo("9.1.10")
+    val pinnedBtapi = Rewrites.nativeBtapi(bzl)
+    assertThat(pinnedBtapi).containsExactly("9.1.10", mapOf("kotlin-build-tools-api" to hash))
 
     val btapi =
-      mapOf("2.5.20-dev-5696" to KotlinRelease.NATIVE_BTAPI_ARTIFACTS.associateWith(::sha))
-    val rewritten = Rewrites.rewriteNative(bzl, "2.5.20-dev-5696", prebuilt, llvm, btapi, archives)
+      mapOf("9.1.20-dev-100" to KotlinRelease.NATIVE_BTAPI_ARTIFACTS.associateWith(::sha))
+    val rewritten = Rewrites.rewriteNative(bzl, "9.1.20-dev-100", prebuilt, llvm, btapi, archives)
 
-    assertThat(Rewrites.nativeVersion(rewritten)).isEqualTo("2.5.20-dev-5696")
+    assertThat(Rewrites.nativeVersion(rewritten)).isEqualTo("9.1.20-dev-100")
     assertThat(Rewrites.nativeBtapi(rewritten)).isEqualTo(btapi)
     assertThat(rewritten).contains(
-      "KOTLIN_NATIVE_BTAPI = {\n    \"2.5.20-dev-5696\": {\n" +
+      "KOTLIN_NATIVE_BTAPI = {\n    \"9.1.20-dev-100\": {\n" +
         "        \"kotlin-build-tools-api\": \"${sha("kotlin-build-tools-api")}\",\n",
     )
     assertThat(Rewrites.nativePrebuilt(rewritten)).isEqualTo(prebuilt)
-    // Without a Build Tools API, the table is buildifier's one-line empty dict again.
-    assertThat(Rewrites.rewriteNative(rewritten, "2.4.21", prebuilt, llvm, emptyMap(), archives))
+    assertThat(Rewrites.rewriteNative(rewritten, "9.1.10", prebuilt, llvm, pinnedBtapi, archives))
       .isEqualTo(bzl)
     assertThrows(UpgradeException::class.java) {
       Rewrites.nativeVersion(bzl.replace("KOTLIN_NATIVE_VERSION", "NATIVE_VERSION"))
+    }
+    // Every pinned release has a Build Tools API: buildifier's empty `= {}` is no table.
+    assertThrows(UpgradeException::class.java) {
+      Rewrites.nativeBtapi("KOTLIN_NATIVE_BTAPI = {}\n")
     }
   }
 
   @Test
   fun `given release assets when the Kotlin Native release is resolved then its API comes along`() {
-    val old =
-      KotlinRelease.nativeFromAssets(
-        "1.2.3",
-        listOf("macos-aarch64"),
-        fakeAssets("1.2.3"),
-        ::fakeDownload,
-      )
-    assertThat(old.prebuiltSha256)
-      .containsExactly("macos-aarch64", sha("kotlin-native-prebuilt-macos-aarch64-1.2.3.tar.gz"))
-    assertThat(old.btapiSha256).isNull()
-
-    val new =
+    val release =
       KotlinRelease.nativeFromAssets(
         "9.1.20",
         listOf("linux-x86_64", "macos-aarch64"),
         fakeAssets("9.1.20"),
         ::fakeDownload,
       )
-    assertThat(new.prebuiltSha256.keys).containsExactly("linux-x86_64", "macos-aarch64")
-    assertThat(new.btapiSha256)
+    assertThat(release.prebuiltSha256).containsExactly(
+      "linux-x86_64",
+      sha("kotlin-native-prebuilt-linux-x86_64-9.1.20.tar.gz"),
+      "macos-aarch64",
+      sha("kotlin-native-prebuilt-macos-aarch64-9.1.20.tar.gz"),
+    )
+    assertThat(release.btapiSha256)
       .containsExactlyEntriesIn(KotlinRelease.NATIVE_BTAPI_ARTIFACTS.associateWith(::sha))
+  }
+
+  @Test
+  fun `given a release without a native Build Tools API when resolved then nothing is read`() {
+    val failure =
+      assertThrows(UpgradeException::class.java) {
+        KotlinRelease.nativeFromAssets("1.2.3", listOf("macos-aarch64"), emptyMap()) {
+          error("unexpected download $it")
+        }
+      }
+    assertThat(failure).hasMessageThat().startsWith("Kotlin/Native 1.2.3 has no Build Tools API")
+  }
+
+  @Test
+  fun `given a release that lists no native Build Tools API when resolved then it fails`() {
+    val listing =
+      KotlinRelease.BTAPI_IMPL_ARTIFACTS.values.joinToString("") {
+        "${KotlinRelease.mavenPath(it, "9.1.20")} ${sha(it)}\n"
+      }
+    val assets =
+      fakeAssets("9.1.20") +
+        (KotlinRelease.mavenAsset("9.1.20") to "sha256:${Checksums.sha256(listing.toByteArray())}")
+
+    val failure =
+      assertThrows(UpgradeException::class.java) {
+        KotlinRelease.nativeFromAssets("9.1.20", listOf("macos-aarch64"), assets) {
+          if (it.startsWith("maven-")) listing else fakeDownload(it)
+        }
+      }
+    assertThat(failure).hasMessageThat().isEqualTo(
+      "release v9.1.20: maven-9.1.20-sha256.txt lists no " +
+        KotlinRelease.mavenPath(KotlinRelease.BUILD_TOOLS_API, "9.1.20"),
+    )
   }
 
   @Test

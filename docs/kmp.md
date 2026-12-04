@@ -22,13 +22,14 @@ integration with Android and iOS apps. The attributes of each rule are in the
   platform, a Kotlin/Native target fails the analysis with `No matching toolchains found` for
   `//kotlin/internal/native:kt_native_toolchain_type`, unless its `target_compatible_with` skips it.
 - **Xcode**: the Apple targets need a macOS host with Xcode, whose SDK konanc finds with `xcrun`:
-  Xcode 15.4 or newer for Kotlin/Native 2.5.20-dev-5696 (`minimalXcodeVersion` of its
+  Xcode 15.4 or newer for Kotlin/Native 2.5.20-dev-7220 (`minimalXcodeVersion` of its
   `konan.properties`).
-- **Compiler**: Kotlin/Native 2.5.20-dev-5696, a dev build of the next Kotlin release, which compiles
+- **Compiler**: Kotlin/Native 2.5.20-dev-7220, a dev build of the next Kotlin release, which compiles
   klibs through the Kotlin Build Tools API (see
   [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api)). It is pinned apart from the
   Kotlin compiler of the JVM toolchain, 2.4.21, as klibs are coupled to the Kotlin/Native compiler
-  that produced them; `kotlin_native.version(version = "2.4.21")` stays on the release.
+  that produced them. The rules need a Kotlin/Native release with that API, 2.5.20-dev-4986 or
+  newer: `kotlin_native.version` of an older one fails.
 - **Bazel**: the rules build with Bazel 7 and newer (`examples/native` runs with 7.x, 8.x and 9.x).
   The `kmp_maven` module extension needs Bazel 8.5 or newer, as it keeps the libraries it resolved
   as facts in `MODULE.bazel.lock`. `examples/kmp` and `examples/kmp_app` commit that lockfile, so
@@ -51,7 +52,7 @@ come from the `kotlin_native` module extension, two per exec host and two for th
 - `com_github_jetbrains_kotlin_native_<host>`: the prebuilt distribution,
   `kotlin-native-prebuilt-<host>-<version>` from the GitHub releases of JetBrains/kotlin, or from the
   Kotlin dev Maven repository (`redirector.kotlinlang.org/maven/dev`) for a dev build such as
-  2.5.20-dev-5696. It compiles klibs for every konan target of the host, with the standard library
+  2.5.20-dev-7220. It compiles klibs for every konan target of the host, with the standard library
   and the platform libraries of the target, e.g. `platform.posix` or `platform.UIKit`.
 - `com_github_jetbrains_kotlin_native_deps_<host>`: the link dependencies of the targets of
   `kotlin_native.targets(...)`, from `download.jetbrains.com`: the LLVM and libffi of the host, lldb
@@ -59,8 +60,7 @@ come from the `kotlin_native` module extension, two per exec host and two for th
   emulator of `linux_arm64`. The iOS targets add none, as Xcode provides their toolchain and SDK.
 - `com_github_jetbrains_kotlin_native_btapi`: the jars of the Kotlin/Native Build Tools API
   implementation of the release, from Maven Central, or from the Kotlin dev Maven repository for a dev
-  build; empty for a release without one (see
-  [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api)).
+  build (see [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api)).
 - `kotlin_native_build_tools_api`: the Build Tools API jar of the release rules_kotlin pins, which the
   launcher of the Kotlin/Native actions is compiled against, whatever release the `version` tag
   selects.
@@ -78,7 +78,7 @@ kotlin_native.targets(targets = ["ios_arm64", "ios_simulator_arm64"])
 | Tag       | Attributes                                                                          | Effect                                                                                                                                                                                                                                                                       |
 |-----------|-------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `targets` | `targets`: konan targets.                                                           | The targets to stage link dependencies for; all of them without the tag. klibs compile for every target regardless, but `kt_native_binary`, `kt_native_test` and `kt_native_framework` link only for these: another target fails with `add '<t>' to kotlin_native.targets(...) in the root MODULE.bazel`. |
-| `version` | `version`, and `sha256`: the checksum of the archive per exec host, `linux-x86_64` and `macos-aarch64`; `btapi_sha256`: the checksums of the Build Tools API implementation (see [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api)). | Another Kotlin/Native release than 2.5.20-dev-5696: a release, from GitHub, or a dev build, from the Kotlin dev Maven repository. An archive without checksum downloads unverified. The link dependencies are staged with the LLVM of the release: rules_kotlin pins the LLVM of the releases it pins (LLVM 21 for 2.5.20-dev-5696 and 2.4.21), and checks the bundle against the `konan.properties` of the release when it is fetched. A release without a pinned LLVM, or one that needs other dependencies, fails with the differences, naming the archives to add to `KOTLIN_NATIVE_LLVM` and `KOTLIN_NATIVE_ARCHIVES` of `src/main/starlark/core/repositories/native_compiler.bzl`; with `kotlin_native.targets(targets = [])` its klibs still compile. |
+| `version` | `version`, and `sha256`: the checksum of the archive per exec host, `linux-x86_64` and `macos-aarch64`; `btapi_sha256`: the checksums of the Build Tools API implementation (see [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api)). | Another Kotlin/Native release than 2.5.20-dev-7220, not older than 2.5.20-dev-4986: a release, from GitHub, or a dev build, from the Kotlin dev Maven repository. A release rules_kotlin does not pin needs `btapi_sha256`: the extension fails without the checksums of its Build Tools API implementation. An archive without checksum downloads unverified. The link dependencies are staged with the LLVM of the release: rules_kotlin pins the LLVM of the release it pins (LLVM 21 for 2.5.20-dev-7220), and checks the bundle against the `konan.properties` of the release when it is fetched. A release without a pinned LLVM, or one that needs other dependencies, fails with the differences, naming the archives to add to `KOTLIN_NATIVE_LLVM` and `KOTLIN_NATIVE_ARCHIVES` of `src/main/starlark/core/repositories/native_compiler.bzl`; with `kotlin_native.targets(targets = [])` its klibs still compile. |
 
 List the targets the build links for: the link dependencies are large archives. The iOS targets of
 `examples/kmp_app` add nothing to the LLVM and libffi of a macOS host, while `examples/native`, which
@@ -88,19 +88,6 @@ links for every target, lists all five.
 <!-- END generated by scripts/upgrade_kotlin.sh: older releases -->
 
 <!-- BEGIN generated by scripts/upgrade_kotlin.sh: older Kotlin/Native releases -->
-### Staying on Kotlin/Native 2.4.21
-
-rules_kotlin defaults to Kotlin/Native 2.5.20-dev-5696. A root module that stays on Kotlin/Native
-2.4.21 selects it in its `MODULE.bazel`; rules_kotlin pins the distributions and the LLVM of
-2.4.21, so the tag needs no checksums.
-
-```starlark
-kotlin_native = use_extension("@rules_kotlin//src/main/starlark/core/repositories:native.bzl", "kotlin_native")
-kotlin_native.version(version = "2.4.21")
-```
-
-It has no Kotlin/Native Build Tools API: its klibs compile with the konanc command
-line, whatever `experimental_native_build_tools_api` says.
 <!-- END generated by scripts/upgrade_kotlin.sh: older Kotlin/Native releases -->
 
 ## The Kotlin/Native Build Tools API
@@ -124,11 +111,11 @@ bazel build //... --@rules_kotlin//kotlin/settings:experimental_native_build_too
 The action loads `kotlin-build-tools-impl`, `kotlin-build-tools-cri-impl` and `kotlin-daemon-client`
 of the release, which are inputs of the action, with the compiler jar of the distribution; the
 launcher of the action bundles the API. rules_kotlin pins those jars per release, in
-`KOTLIN_NATIVE_BTAPI` of `src/main/starlark/core/repositories/native_compiler.bzl`. A release without
-them compiles klibs with the konanc command line, whatever the build setting says: a release older
-than 2.5.20-dev-4986, such as 2.4.21, has no Kotlin/Native Build Tools API, and the tag of a release
-rules_kotlin does not pin gives their checksums with `btapi_sha256`, all three or none, from the
-`.sha256` file next to each jar in Maven:
+`KOTLIN_NATIVE_BTAPI` of `src/main/starlark/core/repositories/native_compiler.bzl`. Every release
+needs them, also with the build setting off: Kotlin/Native older than 2.5.20-dev-4986 has no
+Kotlin/Native Build Tools API and is not supported. The tag of a release rules_kotlin does not pin
+gives their checksums with `btapi_sha256`, all three, from the `.sha256` file next to each jar in
+Maven; without them the extension fails, naming the artifacts it misses:
 
 ```starlark
 kotlin_native = use_extension("@rules_kotlin//src/main/starlark/core/repositories:native.bzl", "kotlin_native")
@@ -153,7 +140,7 @@ kotlin_native.version(
   whatever the JVM toolchain: its `kt_compiler_plugin` needs the plugin artifact of that release,
   e.g. of its dev build, on both entry points.
 - KSP of a native target (see [KSP for a multiplatform library](#ksp-for-a-multiplatform-library))
-  is a separate action: `examples/kmp` runs it with Kotlin/Native 2.5.20-dev-5696.
+  is a separate action: `examples/kmp` runs it with Kotlin/Native 2.5.20-dev-7220.
 
 ## Konan targets and platforms
 
@@ -535,8 +522,8 @@ the rule does not add another option.
 
 The guard runs at link time, where konanc sees the full klib closure; compilation of a klib against
 two klibs with the same declaration can still be silent. It applies to the top-level signatures
-Kotlin/Native reports, not to duplicate `unique_name` values alone. Kotlin/Native 2.5.20-dev-5696,
-the pinned default, reports these duplicates; 2.4.21 accepts the option but does not report them.
+Kotlin/Native reports, not to duplicate `unique_name` values alone. Kotlin/Native 2.5.20-dev-7220,
+the pinned default, reports these duplicates; the guard was not tried with another release.
 Because the setting promotes `IR_LINKER_WARNING`, other diagnostics in that category can also make
 a link fail.
 
@@ -1530,8 +1517,8 @@ the libraries that depend on it: see [Static caches](#static-caches).
   e.g. `//shared:shared_jvm` or `@kmp_maven//:<lib>.jvm`.
 - konanc, not the analysis, finds two klibs with the same `unique_name` among the deps of a target
   (see [Options, data and inputs](#options-data-and-inputs)).
-- The duplicate declaration guard depends on Kotlin/Native reporting `IR_LINKER_WARNING`: the
-  pinned 2.5.20-dev-5696 does, while 2.4.21 does not. Promoting this warning category can also fail
+- The duplicate declaration guard depends on Kotlin/Native reporting `IR_LINKER_WARNING`, as the
+  pinned 2.5.20-dev-7220 does. Promoting this warning category can also fail
   links that produce another `IR_LINKER_WARNING` (see [Duplicate declarations](#duplicate-declarations)).
 - `bazel coverage` instruments the Kotlin code compiled for the JVM and Android, the sources of
   their fragments included; the Kotlin/Native rules do not instrument theirs. A

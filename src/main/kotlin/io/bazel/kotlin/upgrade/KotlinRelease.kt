@@ -14,11 +14,8 @@ data class NativeRelease(
   val version: String,
   /** By exec host. */
   val prebuiltSha256: Map<String, String>,
-  /**
-   * By Maven artifact id, see [KotlinRelease.NATIVE_BTAPI_ARTIFACTS]; null for a release older than
-   * [KotlinRelease.FIRST_NATIVE_BTAPI], which has no Kotlin/Native Build Tools API.
-   */
-  val btapiSha256: Map<String, String>?,
+  /** By Maven artifact id, see [KotlinRelease.NATIVE_BTAPI_ARTIFACTS]. */
+  val btapiSha256: Map<String, String>,
 )
 
 /** The checksums of the artifacts of one Kotlin release that rules_kotlin pins. */
@@ -61,10 +58,13 @@ data class KotlinRelease(
         "kotlin-daemon-client",
       )
 
-    /** The first Kotlin/Native release with a Build Tools API (NativeKlibCompilationOperation). */
+    /**
+     * The first Kotlin/Native release with a Build Tools API (NativeKlibCompilationOperation), which
+     * rules_kotlin compiles klibs with: it supports no older Kotlin/Native release.
+     */
     const val FIRST_NATIVE_BTAPI = "2.5.20-dev-4986"
 
-    /** The Kotlin dev Maven repository, which publishes the dev builds, e.g. 2.5.20-dev-5696. */
+    /** The Kotlin dev Maven repository, which publishes the dev builds, e.g. 2.5.20-dev-7220. */
     const val MAVEN_DEV = "https://redirector.kotlinlang.org/maven/dev"
 
     /** Whether [version] is a dev build: no GitHub release, but artifacts in [MAVEN_DEV]. */
@@ -72,6 +72,16 @@ data class KotlinRelease(
 
     fun hasNativeBtapi(version: String) =
       Rewrites.VERSION_ORDER.compare(version, FIRST_NATIVE_BTAPI) >= 0
+
+    /** Fails for a Kotlin/Native release rules_kotlin cannot pin, before anything of it is read. */
+    fun checkNativeBtapi(version: String) {
+      if (!hasNativeBtapi(version)) {
+        throw UpgradeException(
+          "Kotlin/Native $version has no Build Tools API, which rules_kotlin compiles klibs " +
+            "with: it pins Kotlin/Native $FIRST_NATIVE_BTAPI or newer only",
+        )
+      }
+    }
 
     fun compilerAsset(version: String) = "kotlin-compiler-$version.zip"
 
@@ -121,6 +131,7 @@ data class KotlinRelease(
       assets: Map<String, String?>,
       download: (String) -> String,
     ): NativeRelease {
+      checkNativeBtapi(version)
       val release = Assets(version, assets, download)
       return NativeRelease(
         version = version,
@@ -128,8 +139,7 @@ data class KotlinRelease(
           hosts.sorted().associateWith { host ->
             release.archiveSha256(nativeAsset(version, host))
           },
-        btapiSha256 =
-          if (hasNativeBtapi(version)) NATIVE_BTAPI_ARTIFACTS.associateWith(release::jar) else null,
+        btapiSha256 = NATIVE_BTAPI_ARTIFACTS.associateWith(release::jar),
       )
     }
   }

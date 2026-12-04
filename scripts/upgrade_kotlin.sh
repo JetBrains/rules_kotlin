@@ -113,6 +113,8 @@ check_compat() {
 
   cd "$ROOT"
   step "1/3 the overrides of Kotlin $release"
+  # They select Kotlin/Native $release only if the Kotlin/Native tables pin it: otherwise the copy
+  # keeps the default Kotlin/Native, with the JVM compiler of $release.
   local overrides
   overrides="$(run_tool --emit-overrides "$release")"
 

@@ -219,7 +219,8 @@ def kt_native_compile(
     """Registers the action compiling `srcs` into a klib with konanc, for the konan target of the toolchain.
 
     The launcher compiles it with the Kotlin/Native Build Tools API implementation of the toolchain
-    (btapi_classpath) if it has one, and with konanc otherwise; both get the same flags.
+    (btapi_classpath), and with konanc when the build setting experimental_native_build_tools_api
+    is off; both get the same flags.
 
     Args:
       ctx: the context of a rule using the Kotlin/Native toolchain type.

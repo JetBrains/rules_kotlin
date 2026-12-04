@@ -142,8 +142,7 @@ no_static_caches_toolchain_info_test = analysistest.make(
     config_settings = with_static_caches({}),
 )
 
-# With the Build Tools API on (the default) but a release without a runtime, or with it off.
-btapi_without_runtime_toolchain_info_test = analysistest.make(_btapi_off_toolchain_info_test_impl)
+# With the Build Tools API off: klib compilations run the konanc command line.
 btapi_off_toolchain_info_test = analysistest.make(
     _btapi_off_toolchain_info_test_impl,
     config_settings = with_native_btapi({}, False),
@@ -175,16 +174,11 @@ def native_toolchain_test_suite(name):
         target_compatible_with = not_on_windows(),
     )
 
-    # The toolchain reads the build setting experimental_native_build_tools_api, and carries no
-    # runtime for a release without one, whatever the setting says.
+    # The toolchain reads the build setting experimental_native_build_tools_api: off, it carries no
+    # runtime (toolchain_info_test has the default, on).
     btapi_off_toolchain_info_test(
         name = "btapi_off_toolchain_info_test",
         target_under_test = ":fake_linux_arm64_toolchain_impl",
-        target_compatible_with = not_on_windows(),
-    )
-    btapi_without_runtime_toolchain_info_test(
-        name = "btapi_without_runtime_toolchain_info_test",
-        target_under_test = ":fake_linux_arm64_without_btapi_toolchain_impl",
         target_compatible_with = not_on_windows(),
     )
 
@@ -211,7 +205,6 @@ def native_toolchain_test_suite(name):
         name = name,
         tests = [
             ":btapi_off_toolchain_info_test",
-            ":btapi_without_runtime_toolchain_info_test",
             ":header_klibs_toolchain_info_test",
             ":static_caches_toolchain_info_test",
             ":static_caches_unstaged_toolchain_info_test",

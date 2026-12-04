@@ -11,10 +11,12 @@ client, it creates:
 It also creates, once:
 - `com_github_jetbrains_kotlin_native_btapi`, the Kotlin/Native Build Tools API implementation of
   the release, whose `runtime` klib compilations load with the compiler jar of the distribution;
-  empty for a release without one, whose klibs compile with the konanc command line;
 - `kotlin_native_build_tools_api`, the Build Tools API jar of KOTLIN_NATIVE_VERSION, which the
   launcher of the Kotlin/Native actions is compiled against and bundles, whatever release the
   `version` tag selects.
+
+Every Kotlin/Native release needs its Build Tools API implementation, which Kotlin/Native has since
+2.5.20-dev-4986: the extension fails for a release without the checksums of it.
 
 Repositories are only fetched when a native target is built, so JVM-only builds download none.
 """
@@ -77,10 +79,6 @@ def _kotlin_native_impl(module_ctx):
     # The Build Tools API the launcher is compiled against: the one of the release rules_kotlin
     # pins, as the launcher ships with rules_kotlin.
     api = kotlin_native_btapi(KOTLIN_NATIVE_VERSION, {})
-    if api == None:
-        fail("Kotlin/Native %s, which rules_kotlin pins, has no Build Tools API in KOTLIN_NATIVE_BTAPI " % KOTLIN_NATIVE_VERSION +
-             "(src/main/starlark/core/repositories/native_compiler.bzl): pin a release with one, " +
-             "2.5.20-dev-4986 or newer, with scripts/upgrade_kotlin.sh upgrade-native")
     http_file(
         name = KOTLIN_NATIVE_BTAPI_API_REPO,
         urls = api[KOTLIN_NATIVE_BTAPI_API].urls,
@@ -93,17 +91,16 @@ def _kotlin_native_impl(module_ctx):
 _version_tag = tag_class(
     doc = "The Kotlin/Native release to use instead of the one rules_kotlin pins. Only the root " +
           "module may declare it. A release downloads from GitHub, a dev build (e.g. " +
-          "2.5.20-dev-5696) from the Kotlin dev Maven repository. The link dependencies " +
+          "2.5.20-dev-4986) from the Kotlin dev Maven repository. The link dependencies " +
           "rules_kotlin pins, with the LLVM of the release (KOTLIN_NATIVE_LLVM in " +
           "native_compiler.bzl), are checked against the release when they are fetched.",
     attrs = {
         "btapi_sha256": attr.string_dict(
             doc = "The sha256 of the Kotlin/Native Build Tools API implementation of the release " +
                   "per Maven artifact id: kotlin-build-tools-impl, kotlin-build-tools-cri-impl and " +
-                  "kotlin-daemon-client, all of them or none. It overrides the checksums " +
-                  "rules_kotlin pins for the release (KOTLIN_NATIVE_BTAPI in native_compiler.bzl). " +
-                  "A release without pinned checksums and without these compiles klibs with the " +
-                  "konanc command line, whatever experimental_native_build_tools_api says.",
+                  "kotlin-daemon-client. A release without pinned checksums (KOTLIN_NATIVE_BTAPI in " +
+                  "native_compiler.bzl) needs all three: the extension fails without them. For a " +
+                  "pinned release it is all three, which override the pinned checksums, or none.",
         ),
         "sha256": attr.string_dict(
             doc = "The sha256 of the kotlin-native-prebuilt archive per exec host (linux-x86_64, " +
@@ -111,7 +108,11 @@ _version_tag = tag_class(
                   "(KOTLIN_NATIVE_PREBUILT in native_compiler.bzl). An archive of a release " +
                   "without pinned checksums and without one here downloads unverified.",
         ),
-        "version": attr.string(mandatory = True, doc = "The Kotlin/Native release, e.g. 2.4.21."),
+        "version": attr.string(
+            mandatory = True,
+            doc = "The Kotlin/Native release, e.g. 2.5.20: 2.5.20-dev-4986 or newer, as an older " +
+                  "one has no Kotlin/Native Build Tools API.",
+        ),
     },
 )
 

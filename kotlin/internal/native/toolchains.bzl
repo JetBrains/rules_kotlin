@@ -147,13 +147,11 @@ _kt_native_toolchain = rule(
     doc = "A Kotlin/Native toolchain. Use define_kt_native_toolchain, not this directly.",
     implementation = _kt_native_toolchain_impl,
     attrs = dicts.add({
-        # Any files: an empty runtime, of a release without one, would fail a .jar filter.
         "btapi_runtime": attr.label(
             doc = "the Kotlin/Native Build Tools API implementation jars of the release of the " +
-                  "distribution, which klib compilations load with its compiler jar; empty for a " +
-                  "release without them",
+                  "distribution, which klib compilations load with its compiler jar",
             mandatory = True,
-            allow_files = True,
+            allow_files = [".jar"],
         ),
         "konan": attr.label(
             doc = "konan/ of the distribution: the compiler and konan.properties",
@@ -259,7 +257,7 @@ def define_kt_native_toolchain(
       system_cache: the files of klib/cache/<konan_target>-gSTATIC-system under konan_home; an empty
         target for a konan target without them.
       btapi_runtime: the Kotlin/Native Build Tools API implementation jars of the release of
-        konan_home; an empty target for a release without them.
+        konan_home.
       exec_compatible_with: the constraints of the exec host.
       target_compatible_with: the constraints of konan_target.
       visibility: the visibility of the toolchain and its impl.

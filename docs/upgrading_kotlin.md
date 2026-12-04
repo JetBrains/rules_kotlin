@@ -1,7 +1,9 @@
 # Upgrading the Kotlin release
 
 rules_kotlin pins a Kotlin release for the JVM compiler and the Build Tools API, and a Kotlin/Native
-release, which may be a dev build of the next Kotlin release (2.5.20-dev-5696 today).
+release, which may be a dev build of the next Kotlin release (2.5.20-dev-7220 today). Kotlin/Native
+needs a release with a Kotlin/Native Build Tools API, 2.5.20-dev-4986 or newer: the tool pins no
+older Kotlin/Native release.
 [`scripts/upgrade_kotlin.sh`](../scripts/upgrade_kotlin.sh) moves the pins of a release train, or
 the Kotlin/Native ones alone, from the published release metadata, and checks that an older release
 still works.
@@ -12,15 +14,19 @@ still works.
 scripts/upgrade_kotlin.sh upgrade <new> --keep <old>
 ```
 
-`--keep` names an older release that stays pinned for Kotlin/Native and documented in
-[kmp.md](kmp.md); it can be given more than once. Without it the current release is kept. The
-per-release Kotlin/Native tables then hold exactly the new release and the kept ones.
+`--keep` names an older release that stays documented in [kmp.md](kmp.md); it can be given more
+than once. Without it the current release is kept. When Kotlin/Native moves, a kept release with a
+Kotlin/Native Build Tools API stays pinned for Kotlin/Native too: the per-release Kotlin/Native
+tables then hold exactly the new release and those kept ones. A kept release without one, older
+than 2.5.20-dev-4986, stays for the JVM compiler only: its section selects the JVM compiler and the
+Build Tools API implementation, and Kotlin/Native stays on the default. The tool says so when
+Kotlin/Native moves.
 
 Kotlin/Native moves with the release train, unless rules_kotlin pins a newer Kotlin/Native, such as
 a dev build of the next release: its pins then stay as they are, and the tool says so. Releases order
 by version, and within a version a dev build before a Beta, a Beta before a release candidate and a
 release candidate before the release, so `upgrade 2.5.20-Beta1` moves Kotlin/Native from
-2.5.20-dev-5696 while `upgrade 2.4.22` leaves it. The new release must then have a Kotlin/Native
+2.5.20-dev-7220 while `upgrade 2.4.22` leaves it. The new release must then have a Kotlin/Native
 Build Tools API (see [Upgrading Kotlin/Native alone](#upgrading-kotlinnative-alone)).
 
 The script runs, in order:
@@ -64,12 +70,12 @@ it would change.
 | File                                                       | `upgrade` rewrites                                                                            | `upgrade-native` rewrites |
 |------------------------------------------------------------|-----------------------------------------------------------------------------------------------|---------------------------|
 | `src/main/starlark/core/repositories/versions.bzl`         | `_KOTLIN_CURRENT_RELEASE` and the checksums of the compiler, the Build Tools API and its implementation | Nothing |
-| `src/main/starlark/core/repositories/native_compiler.bzl`  | Unless Kotlin/Native is newer than the release: `KOTLIN_NATIVE_VERSION`, the `KOTLIN_NATIVE_PREBUILT`, `KOTLIN_NATIVE_LLVM` and `KOTLIN_NATIVE_BTAPI` rows, and the LLVM archives of `KOTLIN_NATIVE_ARCHIVES` | The same |
-| `src/test/starlark/native_konan_properties.bzl`            | Unless Kotlin/Native is newer than the release: the `konan.properties` excerpts of each kept release, for the tests | The same |
+| `src/main/starlark/core/repositories/native_compiler.bzl`  | Unless Kotlin/Native is newer than the release: `KOTLIN_NATIVE_VERSION`, the `KOTLIN_NATIVE_PREBUILT`, `KOTLIN_NATIVE_LLVM` and `KOTLIN_NATIVE_BTAPI` rows of the new release and of the kept ones with a Kotlin/Native Build Tools API, and the LLVM archives of `KOTLIN_NATIVE_ARCHIVES` | The same, for the new release and every kept one |
+| `src/test/starlark/native_konan_properties.bzl`            | Unless Kotlin/Native is newer than the release: the `konan.properties` excerpts of the same releases, for the tests | The same |
 | `kotlin/internal/toolchains.bzl`                           | On a new minor release, the `api_version`/`language_version` value and default                | Nothing |
 | `src/test/starlark/internal/jvm/kotlinc_options_test.bzl`  | The expected default `api_version`/`language_version`                                         | Nothing |
 | `examples/*/MODULE.bazel`                                  | Every `org.jetbrains.kotlin` Maven artifact, such as the Compose compiler plugin and kotlin-metadata-jvm, whatever its version; the tool fails if no example pins one | Nothing |
-| `docs/kmp.md`                                              | The generated "Staying on Kotlin ..." sections of the kept releases; when Kotlin/Native moves too, the "Staying on Kotlin/Native ..." ones go | The generated "Staying on Kotlin/Native ..." sections of the kept releases |
+| `docs/kmp.md`                                              | The generated "Staying on Kotlin ..." sections of the kept releases, which select Kotlin/Native too only for a release the Kotlin/Native tables pin; when Kotlin/Native moves too, the "Staying on Kotlin/Native ..." ones go | The generated "Staying on Kotlin/Native ..." sections of the kept releases, none without `--keep`; the "Staying on Kotlin ..." sections follow the new tables |
 
 The tool never rewrites, and leaves to a separate manual change:
 
@@ -126,14 +132,14 @@ release need no toolchain of their own.
 scripts/upgrade_kotlin.sh upgrade-native <new> --keep <old>
 ```
 
-`<new>` is a Kotlin/Native release or dev build, e.g. `2.5.20-dev-5696`, which becomes the default of
-the `kotlin_native` module extension. It must have a Kotlin/Native Build Tools API, which the launcher
-of the Kotlin/Native actions is compiled against: the tool rejects a release older than
-2.5.20-dev-4986 before it downloads anything. `--keep` names an older release that stays pinned and
+`<new>` is a Kotlin/Native release or dev build, e.g. `2.5.20-dev-7220`, which becomes the default of
+the `kotlin_native` module extension. `--keep` names an older release that stays pinned and
 documented in the "Staying on Kotlin/Native ..." sections of [kmp.md](kmp.md); it can be given more
-than once. A kept release may be older than 2.5.20-dev-4986: its klibs compile with the konanc
-command line. Without `--keep` the release of the JVM compiler is kept. The JVM compiler, its Build
-Tools API and the Maven pins of the examples stay as they are.
+than once. Without `--keep` the tables pin `<new>` alone and those sections go. `<new>` and every
+kept release must have a Kotlin/Native Build Tools API, which klibs compile with and the launcher
+of the Kotlin/Native actions is compiled against: the tool rejects a release older than
+2.5.20-dev-4986 before it downloads anything. The JVM compiler, its Build Tools API and the Maven
+pins of the examples stay as they are.
 
 The script runs the upgrade tool,
 `bazel run //src/main/kotlin/io/bazel/kotlin/upgrade:upgrade_kotlin -- --native-version <new> [--keep <old>]...`,
@@ -165,6 +171,7 @@ bazel run //src/main/kotlin/io/bazel/kotlin/upgrade:upgrade_kotlin -- --emit-ove
 ```
 
 It holds the published checksums of the release, and fails if they differ from the ones this
-checkout pins for it. It selects the release for Kotlin/Native too: a release older than
-2.5.20-dev-4986, such as 2.4.21, has no Kotlin/Native Build Tools API, so its check also covers the
-klib compilations of the konanc command line.
+checkout pins for it. It selects the release for Kotlin/Native too only if the Kotlin/Native tables
+pin it. Otherwise, as for a release older than 2.5.20-dev-4986, which has no Kotlin/Native Build
+Tools API, Kotlin/Native stays on the default: the check then covers the JVM compiler of the older
+release with the pinned Kotlin/Native.

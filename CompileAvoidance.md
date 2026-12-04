@@ -138,7 +138,7 @@ konanc reads of a cache to build another one on it, without its code.
 
 ## What stays cached
 
-Measured with Kotlin and Kotlin/Native 2.4.21.
+Measured with Kotlin 2.4.21 and Kotlin/Native 2.5.20-dev-7220.
 
 * **Header klib.** It stays the same, so the compilations of the dependents stay cached, when:
   * the body of a private, internal or public function that is not `inline` changes;
@@ -150,7 +150,7 @@ Measured with Kotlin and Kotlin/Native 2.4.21.
 * **ABI jar, internal declarations kept.** It stays the same when the body of a private, internal or
   public function that is not `inline` changes, and when a private function is added. It changes
   with a new private class, an internal or public signature, or the body of an `inline` function.
-* **Static cache**, measured with Kotlin/Native 2.5.20-dev-5696. The cache of a library compiles
+* **Static cache**, measured with Kotlin/Native 2.5.20-dev-7220. The cache of a library compiles
   again after every edit to the library. With header klibs on, the cache of a dependent stays
   cached when the header klib of the library and the ABI tree of its cache stay the same: when the
   body of a private function changes and still uses the same declarations, when spaces are added
@@ -181,7 +181,7 @@ pins.
   length of the file changes the header klib, and the dependents recompile. Keep `inline` functions
   in files of their own.
 * **Experimental compiler option.** The header klib comes from the experimental konanc option
-  `-Xheader-klib-path`, tried with Kotlin/Native 2.4.21. Of the compiler plugins, only
+  `-Xheader-klib-path`, tried with Kotlin/Native 2.5.20-dev-7220. Of the compiler plugins, only
   kotlinx.serialization was tried. The tag `kt_native_header_klib_incompatible` covers a library
   whose plugins do not work with it.
 * **Static caches.** They are for the konan targets whose Kotlin/Native distribution has the caches

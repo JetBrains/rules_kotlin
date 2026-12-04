@@ -4,8 +4,7 @@ Fake toolchains over the trees of testdata/ stand in for the distribution and li
 repositories of a linux_arm64 host building for linux_arm64 and ios_simulator_arm64, whose bundle
 stages them, and macos_arm64, whose bundle does not. A test transitions to the platform of a konan
 target and adds the fake toolchain of that target (see for_target). The two jars of
-testdata/btapi_runtime stand in for the Build Tools API runtime repository of the release, and
-fake_linux_arm64_without_btapi_toolchain is the linux_arm64 one of a release without a runtime.
+testdata/btapi_runtime stand in for the Build Tools API runtime repository of the release.
 The distribution has a system cache for each of the three targets, and
 fake_linux_arm64_without_system_cache_toolchain is the linux_arm64 one of a distribution without.
 
@@ -214,7 +213,7 @@ fake_cc_toolchain_config = rule(
     provides = [CcToolchainConfigInfo],
 )
 
-def _define_fake_toolchain(name, target, btapi_runtime = ":fake_btapi_runtime", system_cache = None):
+def _define_fake_toolchain(name, target, system_cache = None):
     define_kt_native_toolchain(
         name = name,
         konan_target = target,
@@ -225,7 +224,7 @@ def _define_fake_toolchain(name, target, btapi_runtime = ":fake_btapi_runtime", 
         platform_libs = "//%s/testdata/konan_home:platform_%s" % (PACKAGE, target),
         konan_deps = "//%s/testdata/konan_deps:%s" % (PACKAGE, target),
         system_cache = "//%s/testdata/konan_home:%s" % (PACKAGE, system_cache or "system_cache_" + target),
-        btapi_runtime = btapi_runtime,
+        btapi_runtime = ":fake_btapi_runtime",
         exec_compatible_with = [],
         target_compatible_with = KONAN_TARGETS[target].constraints,
     )
@@ -234,22 +233,15 @@ def _define_fake_toolchain(name, target, btapi_runtime = ":fake_btapi_runtime", 
 def define_fake_toolchains():
     """Declares fake_<target>_toolchain for ios_simulator_arm64, linux_arm64 and macos_arm64, over the trees of testdata/.
 
-    Also declares fake_linux_arm64_without_btapi_toolchain, of a release without a Build Tools API runtime,
-    fake_linux_arm64_without_system_cache_toolchain, of a distribution without static caches for the target, and
-    fake_ios_simulator_arm64_cc_toolchain, a C++ toolchain for ios_simulator_arm64.
+    Also declares fake_linux_arm64_without_system_cache_toolchain, of a distribution without static caches for
+    the target, and fake_ios_simulator_arm64_cc_toolchain, a C++ toolchain for ios_simulator_arm64.
     """
     native.filegroup(
         name = "fake_btapi_runtime",
         srcs = [path[len(PACKAGE) + 1:] for path in BTAPI_RUNTIME],
     )
-    native.filegroup(name = "fake_empty_btapi_runtime")
     for target in ["ios_simulator_arm64", "linux_arm64", "macos_arm64"]:
         _define_fake_toolchain("fake_%s_toolchain" % target, target)
-    _define_fake_toolchain(
-        "fake_linux_arm64_without_btapi_toolchain",
-        "linux_arm64",
-        btapi_runtime = ":fake_empty_btapi_runtime",
-    )
     _define_fake_toolchain(
         "fake_linux_arm64_without_system_cache_toolchain",
         "linux_arm64",

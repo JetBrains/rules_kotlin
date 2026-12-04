@@ -21,6 +21,9 @@ class UpgradeTest {
   private val pinned = Rewrites.nativePrebuilt(checkout.read(Upgrade.NATIVE)).keys
   private val nativeDefault = Rewrites.nativeVersion(checkout.read(Upgrade.NATIVE))
 
+  /** The release train keeps the current release for Kotlin/Native if it has a Build Tools API. */
+  private val currentNative = listOf(current).filter(KotlinRelease::hasNativeBtapi)
+
   @Test
   fun `given this checkout when upgraded to its own releases then nothing changes`() {
     // The doc is a fixture without the sections of the older releases of this checkout. Dev
@@ -34,27 +37,24 @@ class UpgradeTest {
 
   @Test
   fun `given a dev build when Kotlin Native alone is upgraded then only its files change`() {
-    val release = source.fakeNativeRelease(DEV, base = current)
+    val release = source.fakeNativeRelease(DEV, base = nativeDefault)
 
     assertThat(UpgradeKotlin.run(UpgradeKotlin.Options(nativeVersion = DEV), upgrade) {})
       .isEmpty()
 
     val native = checkout.read(Upgrade.NATIVE)
     assertThat(Rewrites.nativeVersion(native)).isEqualTo(DEV)
-    // The current JVM release is kept by default, the previous Kotlin/Native default is not.
-    assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly(current, DEV)
-    assertThat(Rewrites.nativePrebuilt(native)[DEV]).isEqualTo(release.prebuiltSha256)
-    assertThat(Rewrites.nativeLlvm(native).keys).containsExactly(current, DEV)
+    // Nothing is kept by default: neither the previous default nor the JVM compiler's release.
+    assertThat(Rewrites.nativePrebuilt(native)).containsExactly(DEV, release.prebuiltSha256)
+    assertThat(Rewrites.nativeLlvm(native).keys).containsExactly(DEV)
     assertThat(Rewrites.nativeBtapi(native)).containsExactly(DEV, release.btapiSha256)
-    assertThat(checkout.read(Upgrade.KONAN_TESTDATA)).contains("    \"$DEV\": {\n")
-    val doc = checkout.read(Upgrade.KMP_DOC)
-    assertThat(doc).contains("### Staying on Kotlin/Native $current\n")
-    assertThat(doc).contains("kotlin_native.version(version = \"$current\")\n")
-    assertThat(doc).contains("its klibs compile with the konanc command\nline")
-    assertThat(doc).doesNotContain("### Staying on Kotlin $current\n")
+    val testdata = checkout.read(Upgrade.KONAN_TESTDATA)
+    assertThat(testdata).contains("    \"$DEV\": {\n")
+    assertThat(testdata).doesNotContain("    \"$nativeDefault\": {\n")
+    assertThat(checkout.read(Upgrade.KMP_DOC)).doesNotContain("### Staying on Kotlin")
     assertThat(checkout.unchanged())
       .containsExactlyElementsIn(
-        TestCheckout.FILES - setOf(Upgrade.NATIVE, Upgrade.KONAN_TESTDATA, Upgrade.KMP_DOC),
+        TestCheckout.FILES - setOf(Upgrade.NATIVE, Upgrade.KONAN_TESTDATA),
       )
 
     assertThat(upgrade.planNative(DEV)).isEmpty()
@@ -62,31 +62,59 @@ class UpgradeTest {
 
   @Test
   fun `given kept releases when Kotlin Native alone is upgraded then they stay, newest first`() {
-    source.fakeNativeRelease(DEV, base = current)
+    source.fakeNativeRelease(DEV, base = nativeDefault)
+    source.fakeNativeRelease(OLDER_DEV, base = nativeDefault)
+    val kept = listOf(nativeDefault, OLDER_DEV)
 
-    upgrade.write(upgrade.planNative(DEV, listOf(current, nativeDefault)))
+    upgrade.write(upgrade.planNative(DEV, kept))
 
-    val native = checkout.read(Upgrade.NATIVE)
-    assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly(current, nativeDefault, DEV)
-    assertThat(Rewrites.nativeBtapi(native).keys).containsExactly(nativeDefault, DEV)
-    val doc = checkout.read(Upgrade.KMP_DOC)
-    val newer = doc.indexOf("### Staying on Kotlin/Native $nativeDefault\n")
+    var native = checkout.read(Upgrade.NATIVE)
+    assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly(nativeDefault, OLDER_DEV, DEV)
+    assertThat(Rewrites.nativeLlvm(native).keys).containsExactly(nativeDefault, OLDER_DEV, DEV)
+    assertThat(Rewrites.nativeBtapi(native).keys).containsExactly(nativeDefault, OLDER_DEV, DEV)
+    var doc = checkout.read(Upgrade.KMP_DOC)
+    val newer = doc.indexOf("### Staying on Kotlin/Native $OLDER_DEV\n")
     assertThat(newer).isAtLeast(0)
-    assertThat(newer).isLessThan(doc.indexOf("### Staying on Kotlin/Native $current\n"))
-    assertThat(doc).contains("as those of $DEV do.")
-    assertThat(upgrade.planNative(DEV, listOf(current, nativeDefault))).isEmpty()
+    assertThat(newer).isLessThan(doc.indexOf("### Staying on Kotlin/Native $nativeDefault\n"))
+    assertThat(doc).contains("rules_kotlin defaults to Kotlin/Native $DEV.")
+    assertThat(doc).contains("kotlin_native.version(version = \"$nativeDefault\")\n")
+    assertThat(doc).contains("Build Tools API of $OLDER_DEV, so the tag needs no checksums.\n")
+    assertThat(doc).doesNotContain("konanc")
+    assertThat(doc).doesNotContain("### Staying on Kotlin $nativeDefault\n")
+    assertThat(upgrade.planNative(DEV, kept)).isEmpty()
+
+    // Without --keep, the kept releases leave the tables and the docs again.
+    upgrade.write(upgrade.planNative(DEV))
+
+    native = checkout.read(Upgrade.NATIVE)
+    assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly(DEV)
+    assertThat(Rewrites.nativeBtapi(native).keys).containsExactly(DEV)
+    doc = checkout.read(Upgrade.KMP_DOC)
+    assertThat(doc).doesNotContain("### Staying on Kotlin/Native")
   }
 
   @Test
-  fun `given a default without a native Build Tools API when upgraded then nothing is read`() {
+  fun `given a release without a native Build Tools API when it is pinned then nothing is read`() {
     val before = checkout.snapshot()
+    val supported = "Kotlin/Native ${KotlinRelease.FIRST_NATIVE_BTAPI} or newer only"
 
-    for (version in listOf(current, "2.5.10", "2.5.20-dev-4985")) {
-      assertThat(
+    for (version in listOf("2.4.21", "2.5.10", "2.5.20-dev-4985")) {
+      val missing = "Kotlin/Native $version has no Build Tools API"
+      val asDefault =
         assertThrows(UpgradeException::class.java) {
           UpgradeKotlin.run(UpgradeKotlin.Options(nativeVersion = version), upgrade) {}
-        },
-      ).hasMessageThat().contains("Kotlin/Native $version has no Build Tools API")
+        }
+      assertThat(asDefault).hasMessageThat().contains(missing)
+      assertThat(asDefault).hasMessageThat().contains(supported)
+      val asKept =
+        assertThrows(UpgradeException::class.java) {
+          UpgradeKotlin.run(
+            UpgradeKotlin.Options(nativeVersion = nativeDefault, keep = listOf(version)),
+            upgrade,
+          ) {}
+        }
+      assertThat(asKept).hasMessageThat().contains(missing)
+      assertThat(asKept).hasMessageThat().contains(supported)
     }
 
     assertThat(source.requests).isEmpty()
@@ -95,11 +123,11 @@ class UpgradeTest {
 
   @Test
   fun `given a newer Kotlin Native when the release train is upgraded then Kotlin Native stays`() {
-    source.fakeNativeRelease(DEV, base = current)
-    upgrade.write(upgrade.planNative(DEV))
+    source.fakeNativeRelease(DEV, base = nativeDefault)
+    upgrade.write(upgrade.planNative(DEV, listOf(nativeDefault)))
     val native = checkout.read(Upgrade.NATIVE)
     val testdata = checkout.read(Upgrade.KONAN_TESTDATA)
-    source.fakeRelease("9.1.10", base = current)
+    source.fakeRelease("9.1.10", base = nativeDefault)
     val log = mutableListOf<String>()
 
     val changes = Upgrade(checkout.root, source, log = { log += it }).plan("9.1.10")
@@ -114,25 +142,97 @@ class UpgradeTest {
     assertThat(checkout.read(Upgrade.NATIVE)).isEqualTo(native)
     assertThat(checkout.read(Upgrade.KONAN_TESTDATA)).isEqualTo(testdata)
     val doc = checkout.read(Upgrade.KMP_DOC)
-    assertThat(doc).contains("### Staying on Kotlin/Native $current\n")
+    assertThat(doc).contains("### Staying on Kotlin/Native $nativeDefault\n")
     assertThat(doc).contains("### Staying on Kotlin $current\n")
-    assertThat(doc)
-      .contains("rules_kotlin pins the Kotlin/Native distributions and\nthe LLVM of $current.")
+    // The section of a kept release selects Kotlin/Native only if the tables pin that release.
+    val pinsCurrent = current in Rewrites.nativePrebuilt(native).keys
+    assertThat("kotlin_native_release.version(" in doc).isEqualTo(pinsCurrent)
+    assertThat("Kotlin/Native stays on $DEV, the default: " in doc).isEqualTo(!pinsCurrent)
+  }
+
+  @Test
+  fun `given a kept release without a native Build Tools API when upgraded then it is JVM only`() {
+    source.fakeJvmRelease(OLD)
+    source.fakeRelease("9.1.0", base = nativeDefault)
+    val log = mutableListOf<String>()
+
+    upgrade.write(Upgrade(checkout.root, source, log = { log += it }).plan("9.1.0", listOf(OLD)))
+
+    // Its Kotlin/Native metadata is not read: the fake source has none.
+    assertThat(log).containsExactly(
+      "Kotlin/Native $OLD has no Build Tools API: Kotlin $OLD is kept for the JVM compiler, " +
+        "with Kotlin/Native 9.1.0",
+    )
+    val native = checkout.read(Upgrade.NATIVE)
+    assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly("9.1.0")
+    assertThat(Rewrites.nativeLlvm(native).keys).containsExactly("9.1.0")
+    assertThat(Rewrites.nativeBtapi(native).keys).containsExactly("9.1.0")
+    assertThat(checkout.read(Upgrade.KONAN_TESTDATA)).doesNotContain("    \"$OLD\": {\n")
+    val overrides = upgrade.overrides(OLD)
+    assertThat(overrides)
+      .startsWith("# Kotlin $OLD: the JVM compiler and the Build Tools API implementation.\n")
+    assertThat(overrides).contains("kotlin_release.kotlinc_version(\n")
+    assertThat(overrides).doesNotContain("kotlin_native")
+    assertThat(overrides.lines().count { "use_extension(" in it }).isEqualTo(1)
+    val doc = checkout.read(Upgrade.KMP_DOC)
+    assertThat(doc).contains("### Staying on Kotlin $OLD\n")
+    assertThat(doc).contains(
+      "$OLD selects it for the JVM compiler and the Build Tools API implementation in its\n" +
+        "`MODULE.bazel`. Kotlin/Native stays on 9.1.0, the default: Kotlin/Native\n" +
+        "$OLD has no Build Tools API, which rules_kotlin compiles klibs with.\n",
+    )
+    assertThat(doc).contains("```starlark\n$overrides```\n")
+    assertThat(doc).doesNotContain("kotlin_native_release")
+    assertThat(upgrade.plan("9.1.0", listOf(OLD))).isEmpty()
+  }
+
+  @Test
+  fun `given a documented release when Kotlin Native alone drops it then its section follows`() {
+    source.fakeRelease("9.1.0", base = nativeDefault)
+    source.fakeRelease("9.1.1", base = nativeDefault)
+    source.fakeNativeRelease(DEV, base = nativeDefault)
+    upgrade.write(upgrade.plan("9.1.0"))
+    upgrade.write(upgrade.plan("9.1.1", listOf("9.1.0")))
+    val selected = "rules_kotlin pins the Kotlin/Native distributions and\nthe LLVM of 9.1.0."
+    assertThat(checkout.read(Upgrade.KMP_DOC)).contains(selected)
+
+    upgrade.write(upgrade.planNative(DEV))
+
+    var doc = checkout.read(Upgrade.KMP_DOC)
+    assertThat(doc).contains("### Staying on Kotlin 9.1.0\n")
+    assertThat(doc).contains("rules_kotlin defaults to Kotlin 9.1.1. A root module")
+    assertThat(doc).contains(
+      "Kotlin/Native stays on $DEV, the default: rules_kotlin\n" +
+        "does not pin Kotlin/Native 9.1.0.\n",
+    )
+    assertThat(doc).contains("```starlark\n${upgrade.overrides("9.1.0")}```\n")
+    assertThat(doc).doesNotContain("kotlin_native_release")
+    assertThat(doc).doesNotContain("### Staying on Kotlin/Native")
+    assertThat(upgrade.planNative(DEV)).isEmpty()
+
+    upgrade.write(upgrade.planNative(DEV, listOf("9.1.0")))
+
+    doc = checkout.read(Upgrade.KMP_DOC)
+    assertThat(doc).contains(selected)
+    assertThat(doc).contains("```starlark\n${upgrade.overrides("9.1.0")}```\n")
+    assertThat(doc).contains("### Staying on Kotlin/Native 9.1.0\n")
   }
 
   @Test
   fun `given a Beta of the Kotlin Native release when the train is upgraded then it moves`() {
-    source.fakeNativeRelease(DEV, base = current)
-    upgrade.write(upgrade.planNative(DEV))
+    source.fakeNativeRelease(DEV, base = nativeDefault)
+    upgrade.write(upgrade.planNative(DEV, listOf(nativeDefault)))
     // A Beta is newer than the dev builds of its release.
-    source.fakeRelease("9.1.20-Beta1", base = current)
+    source.fakeRelease("9.1.20-Beta1", base = nativeDefault)
 
     upgrade.write(upgrade.plan("9.1.20-Beta1"))
 
     val native = checkout.read(Upgrade.NATIVE)
     assertThat(Rewrites.nativeVersion(native)).isEqualTo("9.1.20-Beta1")
-    assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly(current, "9.1.20-Beta1")
-    assertThat(Rewrites.nativeBtapi(native).keys).containsExactly("9.1.20-Beta1")
+    assertThat(Rewrites.nativePrebuilt(native).keys)
+      .containsExactlyElementsIn(currentNative + "9.1.20-Beta1")
+    assertThat(Rewrites.nativeBtapi(native).keys)
+      .containsExactlyElementsIn(currentNative + "9.1.20-Beta1")
     // Kotlin/Native follows the release train again: the sections of the train cover the kept ones.
     val doc = checkout.read(Upgrade.KMP_DOC)
     assertThat(doc).doesNotContain("### Staying on Kotlin/Native")
@@ -142,7 +242,7 @@ class UpgradeTest {
 
   @Test
   fun `given a minor release when upgraded then every pin moves and the current one is kept`() {
-    val release = source.fakeRelease("9.1.0", base = current)
+    val release = source.fakeRelease("9.1.0", base = nativeDefault)
     val oldToolchains = checkout.read(Upgrade.TOOLCHAINS)
 
     val changes = upgrade.plan("9.1.0")
@@ -164,11 +264,16 @@ class UpgradeTest {
       .isEqualTo(release.copy(nativePrebuiltSha256 = emptyMap()))
     val native = checkout.read(Upgrade.NATIVE)
     assertThat(Rewrites.nativeVersion(native)).isEqualTo("9.1.0")
-    assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly(current, "9.1.0")
+    // The previous Kotlin/Native default is not kept, the current release only with its API.
+    assertThat(Rewrites.nativePrebuilt(native).keys)
+      .containsExactlyElementsIn(currentNative + "9.1.0")
     assertThat(Rewrites.nativePrebuilt(native)["9.1.0"]).isEqualTo(release.nativePrebuiltSha256)
-    assertThat(Rewrites.nativeLlvm(native).keys).containsExactly(current, "9.1.0")
-    assertThat(Rewrites.nativeBtapi(native))
-      .containsExactly("9.1.0", source.nativeReleases.getValue("9.1.0").btapiSha256)
+    assertThat(Rewrites.nativeLlvm(native).keys)
+      .containsExactlyElementsIn(currentNative + "9.1.0")
+    assertThat(Rewrites.nativeBtapi(native).keys)
+      .containsExactlyElementsIn(currentNative + "9.1.0")
+    assertThat(Rewrites.nativeBtapi(native)["9.1.0"])
+      .isEqualTo(source.nativeReleases.getValue("9.1.0").btapiSha256)
     assertThat(checkout.read(Upgrade.KONAN_TESTDATA)).contains("    \"9.1.0\": {\n")
 
     val toolchains = checkout.read(Upgrade.TOOLCHAINS)
@@ -186,7 +291,7 @@ class UpgradeTest {
     assertThat(dagger).contains("\"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2\"")
     val doc = checkout.read(Upgrade.KMP_DOC)
     assertThat(doc).contains("### Staying on Kotlin $current\n")
-    assertThat(doc).contains(Upgrade.overridesSnippet(source.releases.getValue(current)))
+    assertThat(doc).contains("```starlark\n${upgrade.overrides(current)}```\n")
     assertThat(checkout.unchanged()).containsExactly(Upgrade.TARGETS)
     assertThat(changes.keys.filter { "capabilities_" in it }).isEmpty()
 
@@ -195,8 +300,8 @@ class UpgradeTest {
 
   @Test
   fun `given a patch release when upgraded then the kept set is pruned but no enum changes`() {
-    source.fakeRelease("9.1.0", base = current)
-    source.fakeRelease("9.1.1", base = current)
+    source.fakeRelease("9.1.0", base = nativeDefault)
+    source.fakeRelease("9.1.1", base = nativeDefault)
     upgrade.write(upgrade.plan("9.1.0"))
     val toolchains = checkout.read(Upgrade.TOOLCHAINS)
 
@@ -208,17 +313,31 @@ class UpgradeTest {
     assertThat(Rewrites.nativePrebuilt(native).keys).containsExactly("9.1.0", "9.1.1")
     assertThat(Rewrites.nativeLlvm(native).keys).containsExactly("9.1.0", "9.1.1")
     val testdata = checkout.read(Upgrade.KONAN_TESTDATA)
+    assertThat(testdata).doesNotContain("    \"$nativeDefault\": {\n")
     assertThat(testdata).doesNotContain("    \"$current\": {\n")
     assertThat(checkout.read(Upgrade.TOOLCHAINS)).isEqualTo(toolchains)
     val doc = checkout.read(Upgrade.KMP_DOC)
     assertThat(doc).contains("### Staying on Kotlin 9.1.0\n")
     assertThat(doc).doesNotContain("### Staying on Kotlin $current\n")
+    // The tables pin the kept release, which has a Build Tools API: its section selects it.
+    assertThat(doc)
+      .contains("rules_kotlin pins the Kotlin/Native distributions and\nthe LLVM of 9.1.0.")
+    val overrides = upgrade.overrides("9.1.0")
+    assertThat(doc).contains("```starlark\n$overrides```\n")
+    assertThat(overrides).startsWith(
+      "# Kotlin 9.1.0: the JVM compiler, the Build Tools API implementation and Kotlin/Native.\n",
+    )
+    for ((host, sha256) in Rewrites.nativePrebuilt(native).getValue("9.1.0")) {
+      assertThat(overrides).contains("        \"$host\": \"$sha256\",\n")
+    }
+    assertThat(overrides).contains("kotlin_native_release.version(\n")
+    assertThat(overrides.lines().count { "use_extension(" in it }).isEqualTo(2)
     assertThat(checkout.unchanged()).containsExactly(Upgrade.TARGETS)
   }
 
   @Test
   fun `given pins already upgraded when an example lags behind then it still moves`() {
-    source.fakeRelease("9.1.0", base = current)
+    source.fakeRelease("9.1.0", base = nativeDefault)
     upgrade.write(upgrade.plan("9.1.0"))
     val behind = checkout.read(TestCheckout.DAGGER_MODULE)
     Files.writeString(
@@ -233,7 +352,7 @@ class UpgradeTest {
 
   @Test
   fun `given Kotlin artifacts in examples when upgraded then their lock files are listed`() {
-    source.fakeRelease("9.1.0", base = current)
+    source.fakeRelease("9.1.0", base = nativeDefault)
     val expected =
       listOf(
         "examples/dagger maven_rules_kotlin_example",
@@ -279,7 +398,7 @@ class UpgradeTest {
 
   @Test
   fun `given no example with Kotlin artifacts when upgraded then nothing is written`() {
-    source.fakeRelease("9.1.0", base = current)
+    source.fakeRelease("9.1.0", base = nativeDefault)
     for (module in listOf(TestCheckout.COMPOSE_MODULE, TestCheckout.DAGGER_MODULE)) {
       Files.delete(checkout.root.resolve(module))
     }
@@ -291,11 +410,12 @@ class UpgradeTest {
 
   @Test
   fun `given another LLVM when upgraded then its archives are pinned and old ones pruned`() {
-    val oldLlvm = Rewrites.nativeLlvm(checkout.read(Upgrade.NATIVE)).getValue(current).values
-    source.fakeRelease("9.2.0", base = current, newLlvm = true)
-    source.fakeRelease("9.2.1", base = current, newLlvm = true)
+    val pinnedLlvm = Rewrites.nativeLlvm(checkout.read(Upgrade.NATIVE))
+    val oldLlvm = pinnedLlvm.getValue(nativeDefault).values
+    source.fakeNativeRelease("9.2.0", base = nativeDefault, newLlvm = true)
+    source.fakeNativeRelease("9.2.1", base = nativeDefault, newLlvm = true)
 
-    upgrade.write(upgrade.plan("9.2.0"))
+    upgrade.write(upgrade.planNative("9.2.0", listOf(nativeDefault)))
     var archives = Rewrites.nativeArchives(checkout.read(Upgrade.NATIVE))
     val newLlvm = Rewrites.nativeLlvm(checkout.read(Upgrade.NATIVE)).getValue("9.2.0").values
     assertThat(newLlvm.intersect(oldLlvm.toSet())).isEmpty()
@@ -305,7 +425,7 @@ class UpgradeTest {
       assertThat(archives.getValue(name).path).startsWith("resources/llvm/99-")
     }
 
-    upgrade.write(upgrade.plan("9.2.1", listOf("9.2.0")))
+    upgrade.write(upgrade.planNative("9.2.1", listOf("9.2.0")))
     archives = Rewrites.nativeArchives(checkout.read(Upgrade.NATIVE))
     assertThat(archives.keys).containsAtLeastElementsIn(newLlvm)
     assertThat(archives.keys).containsNoneIn(oldLlvm)
@@ -314,7 +434,7 @@ class UpgradeTest {
   @Test
   fun `given KOTLIN_NATIVE_DEPS drift when upgraded then nothing is written`() {
     val drift = "dependencies.macos_arm64 = lldb-4-macos lldb-99-macos\n"
-    source.fakeRelease("9.3.0", base = current) { host, text ->
+    source.fakeRelease("9.3.0", base = nativeDefault) { host, text ->
       if (host == "macos-aarch64") text + drift else text
     }
     val before = checkout.snapshot()
@@ -337,7 +457,7 @@ class UpgradeTest {
       },
     ).hasMessageThat().contains("release v9.4.0 has no asset")
 
-    source.fakeRelease("9.4.0", base = current, newLlvm = true)
+    source.fakeRelease("9.4.0", base = nativeDefault, newLlvm = true)
     source.dependencies.keys.removeIf { "/99-" in it }
     assertThat(
       assertThrows(UpgradeException::class.java) {
@@ -349,37 +469,39 @@ class UpgradeTest {
 
   @Test
   fun `given a kept release published with another checksum when upgraded then it fails`() {
-    source.fakeRelease("9.5.0", base = current)
-    val release = source.nativeReleases.getValue(current)
+    source.fakeRelease("9.5.0", base = nativeDefault)
+    source.fakeRelease("9.5.1", base = nativeDefault)
+    upgrade.write(upgrade.plan("9.5.0"))
+    val release = source.nativeReleases.getValue("9.5.0")
     val host = release.prebuiltSha256.keys.first()
-    source.nativeReleases[current] =
+    source.nativeReleases["9.5.0"] =
       release.copy(prebuiltSha256 = release.prebuiltSha256 + (host to "0".repeat(64)))
 
-    assertThat(assertThrows(UpgradeException::class.java) { upgrade.plan("9.5.0") })
-      .hasMessageThat()
-      .contains("KOTLIN_NATIVE_PREBUILT pins")
-    assertThat(assertThrows(UpgradeException::class.java) { upgrade.planNative("9.5.0") })
-      .hasMessageThat()
-      .contains("KOTLIN_NATIVE_PREBUILT pins")
+    assertThat(
+      assertThrows(UpgradeException::class.java) { upgrade.plan("9.5.1", listOf("9.5.0")) },
+    ).hasMessageThat().contains("KOTLIN_NATIVE_PREBUILT pins")
+    assertThat(
+      assertThrows(UpgradeException::class.java) { upgrade.planNative("9.5.1", listOf("9.5.0")) },
+    ).hasMessageThat().contains("KOTLIN_NATIVE_PREBUILT pins")
   }
 
   @Test
   fun `given a pinned Build Tools API published differently when upgraded then it fails`() {
-    source.fakeNativeRelease(DEV, base = current)
+    source.fakeNativeRelease(DEV, base = nativeDefault)
     val release = source.nativeReleases.getValue(nativeDefault)
     source.nativeReleases[nativeDefault] =
-      release.copy(btapiSha256 = release.btapiSha256!!.mapValues { "0".repeat(64) })
+      release.copy(btapiSha256 = release.btapiSha256.mapValues { "0".repeat(64) })
 
     assertThat(
       assertThrows(UpgradeException::class.java) {
-        upgrade.planNative(DEV, listOf(current, nativeDefault))
+        upgrade.planNative(DEV, listOf(nativeDefault))
       },
     ).hasMessageThat().contains("KOTLIN_NATIVE_BTAPI pins")
   }
 
   @Test
   fun `given a dry run when upgraded then the changes are listed and nothing is written`() {
-    source.fakeRelease("9.6.0", base = current)
+    source.fakeRelease("9.6.0", base = nativeDefault)
     val before = checkout.snapshot()
     val log = mutableListOf<String>()
 
@@ -395,7 +517,8 @@ class UpgradeTest {
   @Test
   fun `given a pinned release when emitting overrides then every pinned checksum is in it`() {
     val pins = Rewrites.currentPins(checkout.read(Upgrade.VERSIONS))
-    val native = Rewrites.nativePrebuilt(checkout.read(Upgrade.NATIVE)).getValue(current)
+    // Kotlin/Native follows only if its tables pin the release.
+    val native = Rewrites.nativePrebuilt(checkout.read(Upgrade.NATIVE))[current]
 
     val snippet = UpgradeKotlin.run(UpgradeKotlin.Options(emitOverrides = current), upgrade) {}
 
@@ -407,18 +530,19 @@ class UpgradeTest {
     for ((field, sha256) in pins.btapiImplSha256) {
       assertThat(snippet).contains("    ${field}_sha256 = \"$sha256\",\n")
     }
-    for ((host, sha256) in native) {
+    for ((host, sha256) in native.orEmpty()) {
       assertThat(snippet).contains("        \"$host\": \"$sha256\",\n")
     }
-    assertThat(snippet).contains("kotlin_native_release.version(\n")
-    assertThat(snippet.lines().count { "use_extension(" in it }).isEqualTo(2)
+    assertThat("kotlin_native_release.version(\n" in snippet).isEqualTo(native != null)
+    assertThat(snippet.lines().count { "use_extension(" in it })
+      .isEqualTo(if (native != null) 2 else 1)
     // The toolchains follow the configured compiler: the overrides register none.
     assertThat(snippet).doesNotContain("register_toolchains")
   }
 
   @Test
   fun `given a kept release when upgraded then its doc section names its language level`() {
-    source.fakeRelease("9.1.0", base = current)
+    source.fakeRelease("9.1.0", base = nativeDefault)
     upgrade.write(upgrade.plan("9.1.0"))
 
     val doc = checkout.read(Upgrade.KMP_DOC)
@@ -484,12 +608,12 @@ class UpgradeTest {
 
   @Test
   fun `given a dry run when Kotlin Native alone is upgraded then nothing is written`() {
-    source.fakeNativeRelease(DEV, base = current)
+    source.fakeNativeRelease(DEV, base = nativeDefault)
     val before = checkout.snapshot()
     val log = mutableListOf<String>()
 
     UpgradeKotlin.run(
-      UpgradeKotlin.Options(nativeVersion = DEV, dryRun = true),
+      UpgradeKotlin.Options(nativeVersion = DEV, keep = listOf(nativeDefault), dryRun = true),
       upgrade,
     ) { log += it }
 
@@ -504,7 +628,7 @@ class UpgradeTest {
 
   @Test
   fun `given a write when it succeeds then no staged file is left and permissions are kept`() {
-    source.fakeRelease("9.7.0", base = current)
+    source.fakeRelease("9.7.0", base = nativeDefault)
     val changes = upgrade.plan("9.7.0")
     val toolchains = checkout.root.resolve(Upgrade.TOOLCHAINS)
     Files.setPosixFilePermissions(toolchains, PosixFilePermissions.fromString("rwxr-x---"))
@@ -519,7 +643,7 @@ class UpgradeTest {
 
   @Test
   fun `given a replacement failing midway when written then the replaced files are restored`() {
-    source.fakeRelease("9.7.0", base = current)
+    source.fakeRelease("9.7.0", base = nativeDefault)
     val changes = upgrade.plan("9.7.0")
     val before = checkout.snapshot()
     var calls = 0
@@ -543,7 +667,7 @@ class UpgradeTest {
 
   @Test
   fun `given a restoration failing too when written then the error names the backups`() {
-    source.fakeRelease("9.7.0", base = current)
+    source.fakeRelease("9.7.0", base = nativeDefault)
     val changes = upgrade.plan("9.7.0")
     val before = checkout.snapshot()
     var calls = 0
@@ -572,7 +696,7 @@ class UpgradeTest {
 
   @Test
   fun `given a file that cannot be staged when written then nothing is written`() {
-    source.fakeRelease("9.7.0", base = current)
+    source.fakeRelease("9.7.0", base = nativeDefault)
     val changes = upgrade.plan("9.7.0")
     val before = checkout.snapshot()
     // The last file staged: the others are staged before it, and must be cleaned up.
@@ -593,6 +717,12 @@ class UpgradeTest {
   private companion object {
     /** A fake Kotlin/Native dev build, newer than the pins of the checkout. */
     const val DEV = "9.1.20-dev-100"
+
+    /** A fake Kotlin/Native dev build between the pins of the checkout and [DEV]. */
+    const val OLDER_DEV = "9.1.20-dev-50"
+
+    /** A fake release without a Kotlin/Native Build Tools API. */
+    const val OLD = "2.4.0"
   }
 }
 
@@ -709,28 +839,35 @@ class FakeSource : ReleaseSource {
     dependencies[path] ?: throw UpgradeException("GET $path.sha256: HTTP 404")
 
   /**
-   * Adds a release with fake checksums whose distributions are the ones of [base], with other user
-   * LLVMs if [newLlvm], edited by [edit] (exec host, text); its Kotlin/Native release comes with it.
+   * Adds a release with fake checksums whose distributions are the ones of the Kotlin/Native
+   * release [base], with other user LLVMs if [newLlvm], edited by [edit] (exec host, text); its
+   * Kotlin/Native release comes with it.
    */
   fun fakeRelease(
     version: String,
     base: String,
     newLlvm: Boolean = false,
     edit: (String, String) -> String = { _, text -> text },
+  ): KotlinRelease =
+    fakeJvmRelease(version, fakeNativeRelease(version, base, newLlvm, edit).prebuiltSha256)
+
+  /**
+   * Adds a release with fake checksums and no Kotlin/Native metadata, as one without a
+   * Kotlin/Native Build Tools API is read: only the checksums of its distributions.
+   */
+  fun fakeJvmRelease(
+    version: String,
+    nativePrebuiltSha256: Map<String, String> =
+      KONAN_HOSTS.keys.associateWith { fake("$version/$it") },
   ): KotlinRelease {
-    val native = fakeNativeRelease(version, base, newLlvm, edit)
     val release =
       KotlinRelease(
         version = version,
         compilerSha256 = fake("$version/compiler"),
         buildToolsApiSha256 = fake("$version/build_tools_api"),
         btapiImplSha256 =
-          KotlinRelease.BTAPI_IMPL_ARTIFACTS.keys.associateWith {
-            fake(
-              "$version/$it",
-            )
-          },
-        nativePrebuiltSha256 = native.prebuiltSha256,
+          KotlinRelease.BTAPI_IMPL_ARTIFACTS.keys.associateWith { fake("$version/$it") },
+        nativePrebuiltSha256 = nativePrebuiltSha256,
       )
     releases[version] = release
     return release
@@ -738,7 +875,7 @@ class FakeSource : ReleaseSource {
 
   /**
    * Adds a Kotlin/Native release, such as a dev build, with fake checksums whose distributions are
-   * the ones of [base], as [fakeRelease] does; it has a Build Tools API from 2.5.20-dev-4986 on.
+   * the ones of the Kotlin/Native release [base], as [fakeRelease] does.
    */
   fun fakeNativeRelease(
     version: String,
@@ -768,12 +905,7 @@ class FakeSource : ReleaseSource {
       NativeRelease(
         version = version,
         prebuiltSha256 = baseKonan.keys.associateWith { fake("$version/$it") },
-        btapiSha256 =
-          if (KotlinRelease.hasNativeBtapi(version)) {
-            KotlinRelease.NATIVE_BTAPI_ARTIFACTS.associateWith { fake("$version/$it") }
-          } else {
-            null
-          },
+        btapiSha256 = KotlinRelease.NATIVE_BTAPI_ARTIFACTS.associateWith { fake("$version/$it") },
       )
     nativeReleases[version] = release
     return release
@@ -822,9 +954,16 @@ class FakeSource : ReleaseSource {
         source.releases[release] = jvm.copy(nativePrebuiltSha256 = prebuilt[release].orEmpty())
       }
       for ((release, sha256) in prebuilt) {
-        source.nativeReleases[release] = NativeRelease(release, sha256, btapi[release])
+        source.nativeReleases[release] = NativeRelease(release, sha256, btapi.getValue(release))
       }
       source.konan += konanTestdata(checkout.read(Upgrade.KONAN_TESTDATA))
+      // The release train keeps the current release for Kotlin/Native once it has a Build Tools
+      // API, also when the tables of this checkout pin a newer one alone.
+      if (KotlinRelease.hasNativeBtapi(current) && current !in prebuilt) {
+        val kept = source.fakeNativeRelease(current, base = Rewrites.nativeVersion(native))
+        source.releases[current] =
+          source.releases.getValue(current).copy(nativePrebuiltSha256 = kept.prebuiltSha256)
+      }
       for (archive in Rewrites.nativeArchives(native).values) {
         source.dependencies[archive.path] = archive.sha256
       }

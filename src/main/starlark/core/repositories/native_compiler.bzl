@@ -24,7 +24,7 @@ load("//kotlin/internal/native:targets.bzl", "EXEC_HOSTS", "KONAN_TARGETS", "kon
 # (versions.KOTLIN_CURRENT_COMPILER_RELEASE), so it can move to a dev build of the next release on
 # its own: klibs are coupled to the Kotlin/Native compiler that produced them, not to the JVM one.
 # scripts/upgrade_kotlin.sh upgrade-native rewrites it, with the tables below.
-KOTLIN_NATIVE_VERSION = "2.5.20-dev-5696"
+KOTLIN_NATIVE_VERSION = "2.5.20-dev-7220"
 
 # The prebuilt distribution archive of each exec host of EXEC_HOSTS, named after the release.
 KOTLIN_NATIVE_PREBUILT_ARCHIVE = {
@@ -33,25 +33,21 @@ KOTLIN_NATIVE_PREBUILT_ARCHIVE = {
 }
 
 # The sha256 of the prebuilt distribution of each exec host of EXEC_HOSTS, per pinned Kotlin/Native
-# release: KOTLIN_NATIVE_VERSION, and the older releases a root module may still select with
-# kotlin_native.version(...) without giving checksums. The `.sha256` files published next to each
-# archive hold them: on the GitHub release page for a release, in the Kotlin dev Maven repository
-# for a dev build. A release that is not here downloads unverified unless its tag gives the
-# checksums.
+# release: KOTLIN_NATIVE_VERSION, and the releases scripts/upgrade_kotlin.sh kept with --keep, which
+# a root module selects with kotlin_native.version(...) without giving checksums. The `.sha256`
+# files published next to each archive hold them: on the GitHub release page for a release, in the
+# Kotlin dev Maven repository for a dev build. A release that is not here downloads unverified
+# unless its tag gives the checksums.
 KOTLIN_NATIVE_PREBUILT = {
-    "2.4.21": {
-        "linux-x86_64": "4935d8c8da90a2d2a8ff51da7d2c264c0d6026e1d35a8f169e218d9209965678",
-        "macos-aarch64": "bf4edb526d91e17d0862102f69250525d788e79011f86c2c64362749adf260ae",
-    },
-    "2.5.20-dev-5696": {
-        "linux-x86_64": "a298f1ade6138044b547047424ef0cff2983cfbc006d97a493090c610e148d32",
-        "macos-aarch64": "7fef64437214694d9a1454fb1da76302151fa7487b3d102e5cc258c3b78bbacd",
+    "2.5.20-dev-7220": {
+        "linux-x86_64": "8b1024ab7bb08b0a721b9f5b3514b9322c623190fb0983b972293152ad0ca22c",
+        "macos-aarch64": "545204ef0dd3ec7c601a15d3c16375afc71f850b79a6884f282b276dced8fb38",
     },
 }
 
 _URL_TEMPLATE = "https://github.com/JetBrains/kotlin/releases/download/v{version}/{archive}.tar.gz"
 
-# Dev builds (e.g. 2.5.20-dev-5696) are no GitHub releases: the Kotlin dev Maven repository
+# Dev builds (e.g. 2.5.20-dev-4986) are no GitHub releases: the Kotlin dev Maven repository
 # publishes their distributions, with the exec host as the classifier, and their jars.
 _MAVEN_DEV = "https://redirector.kotlinlang.org/maven/dev"
 _MAVEN_CENTRAL = "https://repo1.maven.org/maven2"
@@ -62,15 +58,15 @@ _JAR_URL_TEMPLATE = "{repository}/org/jetbrains/kotlin/{artifact}/{version}/{art
 # artifact id: kotlin-build-tools-api, the API the launcher is compiled against, and the
 # implementation a klib compilation loads with the compiler jar of the distribution
 # (KOTLIN_NATIVE_BTAPI_RUNTIME). The `.sha256` files published next to each jar hold the checksums.
-# A release that is not here compiles klibs with the konanc command line, unless its tag gives the
-# checksums of the implementation. Releases older than 2.5.20-dev-4986 have no Kotlin/Native Build
-# Tools API at all.
+# Every release needs the implementation: the tag of one that is not here gives its checksums
+# (btapi_sha256), or the kotlin_native extension fails. Kotlin/Native older than 2.5.20-dev-4986 has
+# no Build Tools API and is not supported.
 KOTLIN_NATIVE_BTAPI = {
-    "2.5.20-dev-5696": {
-        "kotlin-build-tools-api": "d5f237685c4e076d931308e6bda65fd1458876c06d8d3973895400096eaaefc5",
-        "kotlin-build-tools-cri-impl": "5fc10c82daf0d72be5121da6388453835fe93d3e92b2ddd189539924c3ad6616",
-        "kotlin-build-tools-impl": "d766343a23aac92d7af9c72d1768fdecd0b7e99be6f57fe18800c7e18bb68f8c",
-        "kotlin-daemon-client": "cc1849dff7d55605e8b3228ed3148b8d15c04761504d61c2ba1b78fea1a84e6f",
+    "2.5.20-dev-7220": {
+        "kotlin-build-tools-api": "4a0c7f7e9bb51f58e6c01c419116aafd2d9114e5eae2694da17c77dc6bd99f52",
+        "kotlin-build-tools-cri-impl": "fd7ea23ebd81cc7982e485ebcdc8649a19aa15afa3f08daf881d713de8168035",
+        "kotlin-build-tools-impl": "5048bb663183f3b11c3bcb78c8bff473b2697d12756bfe29b5775a954fe71b88",
+        "kotlin-daemon-client": "1413704602abab479a21aefa224e5b24090a6f626707c32aaed04f1da4dc14ae",
     },
 }
 
@@ -215,11 +211,7 @@ KOTLIN_NATIVE_ARCHIVES = {
 # requires when it is fetched: add the release here and its archives to KOTLIN_NATIVE_ARCHIVES
 # (their `.sha256` files are published next to them).
 KOTLIN_NATIVE_LLVM = {
-    "2.4.21": {
-        "linux-x86_64": "llvm-21-x86_64-linux-essentials-116",
-        "macos-aarch64": "llvm-21-aarch64-macos-essentials-97",
-    },
-    "2.5.20-dev-5696": {
+    "2.5.20-dev-7220": {
         "linux-x86_64": "llvm-21-x86_64-linux-essentials-116",
         "macos-aarch64": "llvm-21-aarch64-macos-essentials-97",
     },
@@ -327,7 +319,7 @@ Kotlin/Native {version} needs other link dependencies on {host} than the ones ru
 (KOTLIN_NATIVE_LLVM and KOTLIN_NATIVE_DEPS in src/main/starlark/core/repositories/native_compiler.bzl), \
 per {properties}:
   {problems}
-rules_kotlin pins the LLVM of Kotlin/Native {pinned}. Use one of these releases, leave these targets \
+rules_kotlin pins the LLVM of Kotlin/Native {pinned}. Use a pinned release, leave these targets \
 out of kotlin_native.targets(...) to compile klibs only, or pin the link dependencies of this release \
 in KOTLIN_NATIVE_ARCHIVES, KOTLIN_NATIVE_LLVM and KOTLIN_NATIVE_DEPS."""
 
@@ -400,13 +392,13 @@ kotlin_native_deps_repository = repository_rule(
 #
 # With the build setting //kotlin/settings:experimental_native_build_tools_api on, the launcher
 # compiles klibs with a NativeKlibCompilationOperation of the Kotlin Build Tools API: it loads
-# these jars with the compiler jar of the distribution. A release without them compiles klibs with
-# the konanc command line.
+# these jars with the compiler jar of the distribution. Every release has them.
 
 _BTAPI_BUILD = """\
 package(default_visibility = ["//visibility:public"])
 
-{comment}
+# The Kotlin/Native Build Tools API implementation of Kotlin/Native {version}, which klib
+# compilations load with the compiler jar of the distribution.
 filegroup(
     name = "runtime",
     srcs = {srcs},
@@ -419,33 +411,26 @@ def kotlin_native_btapi_build_file(version, artifacts):
     Args:
       version: the Kotlin/Native release of the runtime.
       artifacts: the Maven artifact ids of the jars of the repository, each downloaded as
-        <artifact id>.jar; empty for a release without a runtime.
+        <artifact id>.jar.
 
     Returns:
       The content of the BUILD file, whose filegroup `runtime` holds the jars.
     """
-    if artifacts:
-        comment = ("# The Kotlin/Native Build Tools API implementation of Kotlin/Native %s, which klib\n" +
-                   "# compilations load with the compiler jar of the distribution.") % version
-    else:
-        comment = ("# Kotlin/Native %s has no Build Tools API implementation with known checksums: its klibs\n" +
-                   "# compile with the konanc command line.") % version
-    return _BTAPI_BUILD.format(comment = comment, srcs = repr([":%s.jar" % artifact for artifact in sorted(artifacts)]))
+    return _BTAPI_BUILD.format(version = version, srcs = repr([":%s.jar" % artifact for artifact in sorted(artifacts)]))
 
 def kotlin_native_btapi_runtime(btapi):
     """The runtime jars of the Build Tools API artifacts of a release, as kotlin_native_btapi_repository takes them.
 
     Args:
-      btapi: the artifacts of the release kotlin_native_btapi returns, or None.
+      btapi: the artifacts of the release, as kotlin_native_btapi returns them.
 
     Returns:
       struct(urls, sha256): the URLs and the sha256 of each runtime artifact
-      (KOTLIN_NATIVE_BTAPI_RUNTIME) by artifact id; empty for None.
+      (KOTLIN_NATIVE_BTAPI_RUNTIME) by artifact id.
     """
-    runtime = KOTLIN_NATIVE_BTAPI_RUNTIME if btapi else []
     return struct(
-        urls = {artifact: btapi[artifact].urls for artifact in runtime},
-        sha256 = {artifact: btapi[artifact].sha256 for artifact in runtime},
+        urls = {artifact: btapi[artifact].urls for artifact in KOTLIN_NATIVE_BTAPI_RUNTIME},
+        sha256 = {artifact: btapi[artifact].sha256 for artifact in KOTLIN_NATIVE_BTAPI_RUNTIME},
     )
 
 def _kotlin_native_btapi_impl(repository_ctx):
@@ -454,7 +439,7 @@ def _kotlin_native_btapi_impl(repository_ctx):
         repository_ctx.download(
             url = urls,
             output = artifact + ".jar",
-            sha256 = attr.sha256.get(artifact, ""),
+            sha256 = attr.sha256[artifact],
             auth = get_auth(repository_ctx, urls),
         )
     repository_ctx.file(
@@ -466,18 +451,22 @@ def _kotlin_native_btapi_impl(repository_ctx):
     # Bazel <8.3.0 lacks repository_ctx.repo_metadata
     if not hasattr(repository_ctx, "repo_metadata"):
         return None
-    return repository_ctx.repo_metadata(
-        reproducible = all([attr.sha256.get(artifact, "") for artifact in attr.urls]),
-    )
+    return repository_ctx.repo_metadata(reproducible = True)
 
 kotlin_native_btapi_repository = repository_rule(
     implementation = _kotlin_native_btapi_impl,
     doc = "The Kotlin/Native Build Tools API runtime of a release: its jars and a `runtime` " +
-          "filegroup of them, empty for a release without one.",
+          "filegroup of them.",
     attrs = {
-        "sha256": attr.string_dict(doc = "the sha256 of each jar by Maven artifact id"),
+        "sha256": attr.string_dict(
+            doc = "the sha256 of each jar by Maven artifact id",
+            mandatory = True,
+            allow_empty = False,
+        ),
         "urls": attr.string_list_dict(
-            doc = "the download URLs of each jar by Maven artifact id; empty for a release without a runtime",
+            doc = "the download URLs of each jar by Maven artifact id",
+            mandatory = True,
+            allow_empty = False,
         ),
         "version": attr.string(
             doc = "the Kotlin/Native release of the runtime",
@@ -495,7 +484,7 @@ def _is_dev(version):
 def kotlin_native_distribution(host_key, version, sha256):
     """The coordinates of the prebuilt distribution of a Kotlin/Native release for an exec host.
 
-    A release downloads from its GitHub release page, a dev build (e.g. 2.5.20-dev-5696) from the
+    A release downloads from its GitHub release page, a dev build (e.g. 2.5.20-dev-4986) from the
     Kotlin dev Maven repository. Both archives have the same top-level directory.
 
     Args:
@@ -517,24 +506,38 @@ def kotlin_native_distribution(host_key, version, sha256):
         strip_prefix = archive,
     )
 
+# Why a release without the checksums of its Build Tools API runtime fails, and what to do.
+_BTAPI_UNPINNED = """\
+the checksum of {artifacts} is missing: every Kotlin/Native release needs its Build Tools API \
+implementation, and rules_kotlin pins the one of Kotlin/Native {pinned} only (KOTLIN_NATIVE_BTAPI in \
+src/main/starlark/core/repositories/native_compiler.bzl). Give the sha256 of every runtime artifact in \
+btapi_sha256 of kotlin_native.version, as the `.sha256` file next to each jar publishes it, or use a \
+pinned release. Kotlin/Native older than 2.5.20-dev-4986 has no Build Tools API and is not supported"""
+
 def kotlin_native_btapi(version, sha256):
-    """The Build Tools API artifacts of a Kotlin/Native release, or None for a release without them.
+    """The Build Tools API artifacts of a Kotlin/Native release.
+
+    Every release needs the checksum of each runtime artifact: it fails for one that neither
+    KOTLIN_NATIVE_BTAPI nor `sha256` gives them for, which kotlin_native_btapi_problems reports.
 
     Args:
-      version: the Kotlin/Native release, e.g. "2.5.20-dev-5696".
+      version: the Kotlin/Native release, e.g. "2.5.20-dev-4986".
       sha256: the checksums of the runtime artifacts (KOTLIN_NATIVE_BTAPI_RUNTIME) by artifact id,
         e.g. the btapi_sha256 of the version tag; they override the ones KOTLIN_NATIVE_BTAPI pins.
 
     Returns:
       A dict of the API artifact (KOTLIN_NATIVE_BTAPI_API) and of each runtime artifact to
       struct(urls, sha256), from the Kotlin dev Maven repository for a dev build and Maven Central
-      otherwise. None if neither KOTLIN_NATIVE_BTAPI nor `sha256` has the checksum of every runtime
-      artifact. The API jar of a release KOTLIN_NATIVE_BTAPI does not pin has no checksum ("").
+      otherwise. The API jar of a release KOTLIN_NATIVE_BTAPI does not pin has no checksum ("").
     """
     checksums = dict(KOTLIN_NATIVE_BTAPI.get(version, {}))
     checksums.update(sha256)
-    if not all([artifact in checksums for artifact in KOTLIN_NATIVE_BTAPI_RUNTIME]):
-        return None
+    missing = [artifact for artifact in KOTLIN_NATIVE_BTAPI_RUNTIME if artifact not in checksums]
+    if missing:
+        fail("Kotlin/Native %s: %s" % (version, _BTAPI_UNPINNED.format(
+            artifacts = ", ".join(missing),
+            pinned = ", ".join(sorted(KOTLIN_NATIVE_BTAPI.keys())),
+        )))
     repository = _MAVEN_DEV if _is_dev(version) else _MAVEN_CENTRAL
     return {
         artifact: struct(
@@ -544,24 +547,32 @@ def kotlin_native_btapi(version, sha256):
         for artifact in [KOTLIN_NATIVE_BTAPI_API] + KOTLIN_NATIVE_BTAPI_RUNTIME
     }
 
-def kotlin_native_btapi_problems(sha256):
-    """The problems of the btapi_sha256 of a kotlin_native.version tag.
+def kotlin_native_btapi_problems(version, sha256):
+    """The problems of the btapi_sha256 of a kotlin_native.version tag for the release it selects.
 
     Args:
+      version: the Kotlin/Native release of the tag.
       sha256: the checksums of the tag, by Maven artifact id.
 
     Returns:
-      A description per problem: an artifact that is not one of KOTLIN_NATIVE_BTAPI_RUNTIME, or the
-      runtime artifacts a tag naming only some of them lacks. Empty for a tag that gives the
-      checksum of every runtime artifact, or of none.
+      A description per problem: an artifact that is not one of KOTLIN_NATIVE_BTAPI_RUNTIME, the
+      runtime artifacts a tag lacks for a release KOTLIN_NATIVE_BTAPI does not pin, or the ones a
+      tag naming only some of them lacks for a pinned release. Empty for a tag that gives the
+      checksum of every runtime artifact, and for one that gives none for a pinned release.
     """
     problems = [
         "%s is not a Build Tools API runtime artifact (%s)" % (artifact, ", ".join(KOTLIN_NATIVE_BTAPI_RUNTIME))
         for artifact in sorted(sha256.keys())
         if artifact not in KOTLIN_NATIVE_BTAPI_RUNTIME
     ]
+    pinned = version in KOTLIN_NATIVE_BTAPI
     missing = [artifact for artifact in KOTLIN_NATIVE_BTAPI_RUNTIME if artifact not in sha256]
-    if missing and len(missing) < len(KOTLIN_NATIVE_BTAPI_RUNTIME):
+    if missing and not pinned:
+        problems.append(_BTAPI_UNPINNED.format(
+            artifacts = ", ".join(missing),
+            pinned = ", ".join(sorted(KOTLIN_NATIVE_BTAPI.keys())),
+        ))
+    elif missing and len(missing) < len(KOTLIN_NATIVE_BTAPI_RUNTIME):
         problems.append("the checksum of %s is missing: give the one of every runtime artifact, or none" % ", ".join(missing))
     return problems
 
@@ -569,7 +580,7 @@ def kotlin_native_prebuilt_sha256(version):
     """The pinned sha256 of the prebuilt distribution of a Kotlin/Native release per exec host.
 
     Args:
-      version: the Kotlin/Native release, e.g. "2.4.21".
+      version: the Kotlin/Native release, e.g. "2.5.20".
 
     Returns:
       A dict of each exec host of EXEC_HOSTS to the sha256 of its archive, "" for a release that
@@ -583,7 +594,7 @@ def kotlin_native_llvm(host_key, version):
 
     Args:
       host_key: an exec host of EXEC_HOSTS, e.g. "macos-aarch64".
-      version: the Kotlin/Native release, e.g. "2.4.21".
+      version: the Kotlin/Native release, e.g. "2.5.20".
 
     Returns:
       The name of the LLVM archive of KOTLIN_NATIVE_ARCHIVES, or None.
@@ -634,7 +645,8 @@ def collect_kotlin_native_config(modules):
     of KOTLIN_NATIVE_PREBUILT gets its pinned checksums, which the sha256 of the tag overrides;
     any other release downloads unverified where the tag gives none. A release of
     KOTLIN_NATIVE_BTAPI gets its Build Tools API, as does one whose tag gives the checksums of
-    every runtime artifact in btapi_sha256.
+    every runtime artifact in btapi_sha256. It fails for any other release: every release needs
+    its Build Tools API (see kotlin_native_btapi_problems).
 
     Args:
       modules: the modules of the module extension context.
@@ -642,7 +654,7 @@ def collect_kotlin_native_config(modules):
     Returns:
       struct(version, sha256, btapi, targets): the Kotlin/Native release, a dict of exec host to
       the sha256 of its distribution ("" if unknown), its Build Tools API artifacts as
-      kotlin_native_btapi returns them (None without them), and the sorted konan targets to stage.
+      kotlin_native_btapi returns them, and the sorted konan targets to stage.
     """
     version_tag = None
     targets_tag = None
@@ -668,7 +680,7 @@ def collect_kotlin_native_config(modules):
             if host not in EXEC_HOSTS:
                 fail("kotlin_native.version: unsupported exec host %s in sha256 (supported: %s)" %
                      (host, ", ".join(EXEC_HOSTS.keys())))
-        problems = kotlin_native_btapi_problems(version_tag.btapi_sha256)
+        problems = kotlin_native_btapi_problems(version_tag.version, version_tag.btapi_sha256)
         if problems:
             fail("kotlin_native.version: btapi_sha256 of %s: %s" % (version_tag.version, "; ".join(problems)))
         version = version_tag.version

@@ -55,6 +55,7 @@ class HttpReleaseSource(
     version: String,
     hosts: Collection<String>,
   ): NativeRelease {
+    KotlinRelease.checkNativeBtapi(version)
     if (!KotlinRelease.isDev(version)) {
       val assets = githubAssets(version)
       return KotlinRelease.nativeFromAssets(version, hosts, assets.mapValues { it.value.digest }) {
@@ -75,12 +76,8 @@ class HttpReleaseSource(
       prebuiltSha256 =
         hosts.sorted().associateWith { sidecar(KotlinRelease.devNativePath(version, it)) },
       btapiSha256 =
-        if (KotlinRelease.hasNativeBtapi(version)) {
-          KotlinRelease.NATIVE_BTAPI_ARTIFACTS.associateWith {
-            sidecar(KotlinRelease.mavenPath(it, version))
-          }
-        } else {
-          null
+        KotlinRelease.NATIVE_BTAPI_ARTIFACTS.associateWith {
+          sidecar(KotlinRelease.mavenPath(it, version))
         },
     )
   }
