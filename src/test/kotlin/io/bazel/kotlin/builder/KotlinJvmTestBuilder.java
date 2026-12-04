@@ -144,6 +144,11 @@ public final class KotlinJvmTestBuilder extends KotlinAbstractTestBuilder<JvmCom
         return btapiTaskExecutor;
     }
 
+    /** The class loader that the worker gives to the Build Tools API executor. */
+    public static ClassLoader btapiClassLoaderForTest() {
+        return toolchainForTest().getBtapiClassLoader();
+    }
+
     /**
      * The Build Tools API runtime the worker would receive through the --btapi_* and --internal_*
      * flags: the runtime of the default implementation repository, as the toolchain composes it.
@@ -151,7 +156,7 @@ public final class KotlinJvmTestBuilder extends KotlinAbstractTestBuilder<JvmCom
      * are built against) with the matching embeddable internal plugin variants, while the default
      * toolchain exercises the CLI-distribution family through the integration fixtures.
      */
-    static BtapiRuntime btapiRuntimeForTest() {
+    public static BtapiRuntime btapiRuntimeForTest() {
         if (btapiRuntime == null) {
             btapiRuntime = BtapiRuntime.builder()
                     .addApiImplClasspath(Dep.fromLabel("@btapi_impl//:kotlin-build-tools-impl.jar").singleCompileJar())

@@ -241,6 +241,60 @@ kt_rules_test(
 )
 
 kt_rules_test(
+    name = "ClasspathSnapshotStoreTest",
+    srcs = ["jvm/btapi/ClasspathSnapshotStoreTest.kt"],
+    deps = [
+        "//src/main/kotlin/io/bazel/kotlin/builder/tasks",
+        "//src/main/kotlin/io/bazel/kotlin/compiler",
+        "@kotlin_rules_maven_test//:com_google_truth_truth",
+        "@kotlin_rules_maven_test//:junit_junit",
+    ],
+)
+
+kt_rules_test(
+    name = "CompilationRecordTest",
+    srcs = ["jvm/btapi/CompilationRecordTest.kt"],
+    deps = [
+        "//src/main/kotlin/io/bazel/kotlin/builder/tasks",
+        "@kotlin_rules_maven_test//:com_google_truth_truth",
+        "@kotlin_rules_maven_test//:junit_junit",
+    ],
+)
+
+kt_rules_test(
+    name = "IncrementalBtapiTaskExecutorTest",
+    size = "large",
+    srcs = ["jvm/btapi/IncrementalBtapiTaskExecutorTest.kt"],
+    deps = [
+        "//src/main/kotlin/io/bazel/kotlin/builder/tasks",
+        "//src/main/kotlin/io/bazel/kotlin/builder/utils/jars",
+    ],
+)
+
+kt_rules_test(
+    name = "OutputTreeTest",
+    srcs = ["jvm/btapi/OutputTreeTest.kt"],
+    deps = [
+        "//src/main/kotlin/io/bazel/kotlin/builder/tasks",
+        "//src/main/kotlin/io/bazel/kotlin/model",
+        "@kotlin_rules_maven_test//:com_google_truth_truth",
+        "@kotlin_rules_maven_test//:junit_junit",
+    ],
+)
+
+kt_rules_test(
+    name = "TargetStateTest",
+    srcs = ["jvm/btapi/TargetStateTest.kt"],
+    deps = [
+        "//src/main/kotlin/io/bazel/kotlin/builder/tasks",
+        "//src/main/kotlin/io/bazel/kotlin/builder/utils/jars",
+        "//src/main/kotlin/io/bazel/kotlin/model",
+        "@kotlin_rules_maven_test//:com_google_truth_truth",
+        "@kotlin_rules_maven_test//:junit_junit",
+    ],
+)
+
+kt_rules_test(
     name = "PluginsPayloadExpansionTest",
     srcs = ["PluginsPayloadExpansionTest.kt"],
     deps = [
@@ -257,6 +311,9 @@ test_suite(
         ":BtapiRuntimeCacheTest",
         ":BtapiRuntimeDigestTest",
         ":BtapiRuntimeFlagsValidationTest",
+        ":ClasspathSnapshotStoreTest",
+        ":CompilationRecordTest",
+        ":IncrementalBtapiTaskExecutorTest",
         ":JDepsGeneratorTest",
         ":JdepsMergerTest",
         ":JvmCompilationTaskBuilderTest",
@@ -273,7 +330,9 @@ test_suite(
         ":Ksp2InvokerConcurrencyTest",
         ":Ksp2TaskTest",
         ":ModelDslTest",
+        ":OutputTreeTest",
         ":PluginsPayloadExpansionTest",
         ":PluginsPayloadParserTest",
+        ":TargetStateTest",
     ],
 )

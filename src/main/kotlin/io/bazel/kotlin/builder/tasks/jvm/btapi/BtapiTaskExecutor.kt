@@ -72,7 +72,7 @@ class BtapiTaskExecutor(
     val fingerprint: String,
   )
 
-  private data class PluginDescriptor(
+  internal data class PluginDescriptor(
     override val id: String,
     override val classpath: List<String>,
     /** Each option is a `key=value` string; option keys cannot contain `=`. */
@@ -238,14 +238,18 @@ class BtapiTaskExecutor(
   }
 
   /**
+   * The plugins of the main compilation: the jdeps plugin, the ABI plugin, and the user's plugins
+   * of the compile phase.
+   *
    * @param sourceDependencies the file the jdeps plugin records the dependencies of each source in.
+   * @param abiClasses the directory the ABI plugin writes the ABI classes to.
    */
-  private fun JvmCompilationTask.runKotlinCompiler(
+  internal fun JvmCompilationTask.compilePluginDescriptors(
     context: CompilationTaskContext,
-    compiler: KotlinBtapiCompiler,
     runtime: BtapiRuntime,
     sourceDependencies: Path,
-  ): List<String> {
+    abiClasses: String,
+  ): List<PluginDescriptor> {
     val descriptors = mutableListOf<PluginDescriptor>()
 
     if (outputs.jdeps.isNotEmpty()) {
@@ -260,7 +264,7 @@ class BtapiTaskExecutor(
       )
     }
     if (outputs.abijar.isNotEmpty()) {
-      val abiOptions = mutableListOf("outputDir=${directories.abiClasses}")
+      val abiOptions = mutableListOf("outputDir=$abiClasses")
       if (info.treatInternalAsPrivateInAbiJar) {
         abiOptions.add("treatInternalAsPrivate=true")
       }
@@ -292,6 +296,20 @@ class BtapiTaskExecutor(
         descriptors.map { "${it.id} ${it.options}" },
       )
     }
+    return descriptors
+  }
+
+  /**
+   * @param sourceDependencies the file the jdeps plugin records the dependencies of each source in.
+   */
+  private fun JvmCompilationTask.runKotlinCompiler(
+    context: CompilationTaskContext,
+    compiler: KotlinBtapiCompiler,
+    runtime: BtapiRuntime,
+    sourceDependencies: Path,
+  ): List<String> {
+    val descriptors =
+      compilePluginDescriptors(context, runtime, sourceDependencies, directories.abiClasses)
     return context.executeCompilerTask(
       { out ->
         invokeCompiler(
@@ -410,23 +428,29 @@ class BtapiTaskExecutor(
           friendPaths = friendPaths,
           destination = destination,
         ),
-      configuration =
-        TaskCompilerConfiguration(
-          moduleName = info.moduleName,
-          jvmTarget = info.toolchainInfo.jvm.jvmTarget,
-          apiVersion = info.toolchainInfo.common.apiVersion,
-          languageVersion = info.toolchainInfo.common.languageVersion,
-          passthroughArguments = arguments,
-          verbose = context.whenTracing { true } == true,
-        ),
+      configuration = compilerConfiguration(context, arguments),
       plugins = descriptors,
+    )
+
+  /** The configuration of a compilation of the task with the given pass-through flags. */
+  internal fun JvmCompilationTask.compilerConfiguration(
+    context: CompilationTaskContext,
+    arguments: List<String>,
+  ): CompilerConfiguration =
+    TaskCompilerConfiguration(
+      moduleName = info.moduleName,
+      jvmTarget = info.toolchainInfo.jvm.jvmTarget,
+      apiVersion = info.toolchainInfo.common.apiVersion,
+      languageVersion = info.toolchainInfo.common.languageVersion,
+      passthroughArguments = arguments,
+      verbose = context.whenTracing { true } == true,
     )
 
   /**
    * The compile classpath, honoring the jdeps-based reduced classpath mode. Mirrors the legacy
    * baseArgs classpath computation so both paths compile against the same entries.
    */
-  private fun JvmCompilationTask.computeClasspath(): List<String> =
+  internal fun JvmCompilationTask.computeClasspath(): List<String> =
     when (info.reducedClasspathMode) {
       "KOTLINBUILDER_REDUCED" -> {
         val transitiveDepsForCompile = mutableSetOf<String>()

@@ -45,6 +45,29 @@ interface CompilerPluginSpec {
 }
 
 /**
+ * The incremental state of a compilation, and the changes of its inputs since the compilation
+ * that wrote the state.
+ */
+interface IncrementalCompilationSpec {
+  /** The directory that holds the incremental caches of the compiler. */
+  val workingDirectory: String
+
+  /**
+   * True when [modifiedSources] and [removedSources] hold each change of the sources. If false,
+   * the compiler compiles each source.
+   */
+  val sourceChangesKnown: Boolean
+  val modifiedSources: List<String>
+  val removedSources: List<String>
+
+  /** The snapshot files of the classpath entries that have a snapshot, in classpath order. */
+  val classpathSnapshots: List<String>
+
+  /** True when each of [classpathSnapshots] has the content that the state was written with. */
+  val classpathSnapshotsUnchanged: Boolean
+}
+
+/**
  * The typed Build Tools API compilation contract between the worker and the compiler classloader.
  * Provides structured API to invoke compiler as an in-process utility.
  */
@@ -55,4 +78,26 @@ interface KotlinBtapiCompiler {
     configuration: CompilerConfiguration,
     plugins: List<CompilerPluginSpec>,
   ): Int
+
+  /**
+   * Compiles with incremental state. The compiler compiles the sources that the changes affect,
+   * and it keeps the class files of the other sources in the destination. It restores the
+   * destination and the state when the sources have an error.
+   */
+  fun execIncremental(
+    errStream: PrintStream,
+    compilationUnit: CompilationUnit,
+    configuration: CompilerConfiguration,
+    plugins: List<CompilerPluginSpec>,
+    incrementalCompilation: IncrementalCompilationSpec,
+  ): Int
+
+  /**
+   * Writes the snapshot of a classpath entry to a file. The snapshot holds the members of each
+   * class, so that a changed member recompiles only the sources that use this member.
+   */
+  fun snapshotClasspathEntry(
+    classpathEntry: String,
+    snapshot: String,
+  )
 }

@@ -755,6 +755,8 @@ def _run_kt_builder_action(
     args.add_all("--deps_artifacts", deps_artifacts, omit_if_empty = True)
     args.add_all("--kotlin_friend_paths", compile_deps.associate_jars, omit_if_empty = True)
     args.add("--instrument_coverage", ctx.coverage_instrumented() and not _is_kover_enabled(ctx))
+    if "kt_incremental_compilation_incompatible" in ctx.attr.tags:
+        args.add("--incremental_compilation_incompatible", "true")
 
     # Collect and prepare plugin descriptor for the worker.
     args.add_all(

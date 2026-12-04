@@ -23,17 +23,25 @@ import io.bazel.kotlin.builder.tasks.KotlinBuilder
 import io.bazel.kotlin.builder.tasks.jvm.InternalCompilerPlugins
 import io.bazel.kotlin.builder.tasks.jvm.KotlinJvmTaskExecutor
 import io.bazel.kotlin.builder.tasks.jvm.btapi.BtapiTaskExecutor
+import io.bazel.kotlin.builder.tasks.jvm.btapi.IncrementalBtapiTaskExecutor
 import io.bazel.kotlin.builder.toolchain.CompilationTaskContext
 import io.bazel.kotlin.builder.toolchain.KotlinToolchain
 import io.bazel.kotlin.model.JvmCompilationTask
 import io.bazel.worker.Worker
 import kotlin.system.exitProcess
 
+/**
+ * A startup argument of the worker. With it, the worker compiles through the Build Tools API with
+ * incremental state, see [IncrementalBtapiTaskExecutor]. Bazel passes it with
+ * `--worker_extra_flag=KotlinCompile=--experimental_incremental_compilation`.
+ */
+private const val INCREMENTAL_COMPILATION_FLAG = "--experimental_incremental_compilation"
+
 private class DispatchingTaskExecutor(
   private val legacyExecutor: KotlinJvmTaskExecutor,
-  btapiFactory: () -> BtapiTaskExecutor,
+  btapiFactory: () -> JvmTaskExecutor,
 ) : JvmTaskExecutor {
-  private val btapiExecutor: BtapiTaskExecutor by lazy(btapiFactory)
+  private val btapiExecutor: JvmTaskExecutor by lazy(btapiFactory)
 
   override fun execute(
     context: CompilationTaskContext,
@@ -51,7 +59,7 @@ object Build {
   @JvmStatic
   fun main(args: Array<String>) {
     Worker
-      .from(args.toList()) {
+      .from(args.toList()) { workerArgs ->
         val toolchain = KotlinToolchain.createToolchain()
         val plugins =
           InternalCompilerPlugins(
@@ -63,7 +71,12 @@ object Build {
           DispatchingTaskExecutor(
             legacyExecutor = KotlinJvmTaskExecutor(toolchain, plugins),
             btapiFactory = {
-              BtapiTaskExecutor(toolchain.btapiClassLoader)
+              val executor = BtapiTaskExecutor(toolchain.btapiClassLoader)
+              if (INCREMENTAL_COMPILATION_FLAG in workerArgs) {
+                IncrementalBtapiTaskExecutor(executor)
+              } else {
+                executor
+              }
             },
           )
         val builder = KotlinBuilder(jvmTaskExecutor)

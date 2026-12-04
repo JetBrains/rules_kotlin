@@ -17,6 +17,7 @@ data class CompilationTaskInfo(
   val removeDebugInfo: Boolean = false,
   val preserveDeclarationOrder: Boolean = false,
   val removeDataClassCopyIfConstructorIsPrivate: Boolean = false,
+  val incrementalCompilationIncompatible: Boolean = false,
 ) {
   companion object {
     @JvmStatic fun builder(): Builder = Builder()
@@ -45,6 +46,7 @@ data class CompilationTaskInfo(
     var removeDebugInfo = model.removeDebugInfo
     var preserveDeclarationOrder = model.preserveDeclarationOrder
     var removeDataClassCopyIfConstructorIsPrivate = model.removeDataClassCopyIfConstructorIsPrivate
+    var incrementalCompilationIncompatible = model.incrementalCompilationIncompatible
 
     fun label(value: String) = apply { label = value }
 
@@ -113,6 +115,9 @@ data class CompilationTaskInfo(
     fun removeDataClassCopyIfConstructorIsPrivate(value: Boolean) =
       apply { removeDataClassCopyIfConstructorIsPrivate = value }
 
+    fun incrementalCompilationIncompatible(value: Boolean) =
+      apply { incrementalCompilationIncompatible = value }
+
     fun build(): CompilationTaskInfo =
       CompilationTaskInfo(
         label = label,
@@ -131,6 +136,7 @@ data class CompilationTaskInfo(
         removeDebugInfo = removeDebugInfo,
         preserveDeclarationOrder = preserveDeclarationOrder,
         removeDataClassCopyIfConstructorIsPrivate = removeDataClassCopyIfConstructorIsPrivate,
+        incrementalCompilationIncompatible = incrementalCompilationIncompatible,
       )
   }
 }

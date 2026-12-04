@@ -15,11 +15,13 @@
  */
 package io.bazel.kotlin.compiler
 
+import org.jetbrains.kotlin.buildtools.api.BaseIncrementalCompilationConfiguration
 import org.jetbrains.kotlin.buildtools.api.CompilationResult
 import org.jetbrains.kotlin.buildtools.api.ExperimentalBuildToolsApi
 import org.jetbrains.kotlin.buildtools.api.KotlinLogger
 import org.jetbrains.kotlin.buildtools.api.KotlinToolchains
 import org.jetbrains.kotlin.buildtools.api.SharedApiClassesClassLoader
+import org.jetbrains.kotlin.buildtools.api.SourcesChanges
 import org.jetbrains.kotlin.buildtools.api.arguments.CommonCompilerArguments
 import org.jetbrains.kotlin.buildtools.api.arguments.CompilerPlugin
 import org.jetbrains.kotlin.buildtools.api.arguments.CompilerPluginOption
@@ -28,7 +30,11 @@ import org.jetbrains.kotlin.buildtools.api.arguments.JvmCompilerArguments
 import org.jetbrains.kotlin.buildtools.api.arguments.enums.JdkRelease
 import org.jetbrains.kotlin.buildtools.api.arguments.enums.JvmTarget
 import org.jetbrains.kotlin.buildtools.api.getToolchain
+import org.jetbrains.kotlin.buildtools.api.jvm.ClassSnapshotGranularity
 import org.jetbrains.kotlin.buildtools.api.jvm.JvmPlatformToolchain
+import org.jetbrains.kotlin.buildtools.api.jvm.JvmSnapshotBasedIncrementalCompilationConfiguration.Companion.ASSURED_NO_CLASSPATH_SNAPSHOT_CHANGES
+import org.jetbrains.kotlin.buildtools.api.jvm.operations.JvmClasspathSnapshottingOperation
+import org.jetbrains.kotlin.buildtools.api.jvm.operations.JvmCompilationOperation
 import java.io.File
 import java.io.PrintStream
 import java.net.URLClassLoader
@@ -85,13 +91,75 @@ class BuildToolsAPICompiler(
     )
   }
 
-  @OptIn(ExperimentalBuildToolsApi::class, ExperimentalCompilerArgument::class)
   override fun exec(
     errStream: PrintStream,
     compilationUnit: CompilationUnit,
     configuration: CompilerConfiguration,
     plugins: List<CompilerPluginSpec>,
+  ): Int =
+    execute(
+      errStream,
+      configuration,
+      compilationOperationBuilder(compilationUnit, configuration, plugins),
+    )
+
+  override fun execIncremental(
+    errStream: PrintStream,
+    compilationUnit: CompilationUnit,
+    configuration: CompilerConfiguration,
+    plugins: List<CompilerPluginSpec>,
+    incrementalCompilation: IncrementalCompilationSpec,
   ): Int {
+    val operationBuilder = compilationOperationBuilder(compilationUnit, configuration, plugins)
+    operationBuilder[JvmCompilationOperation.INCREMENTAL_COMPILATION] =
+      operationBuilder
+        .snapshotBasedIcConfigurationBuilder(
+          workingDirectory = Paths.get(incrementalCompilation.workingDirectory),
+          sourcesChanges =
+            if (incrementalCompilation.sourceChangesKnown) {
+              SourcesChanges.Known(
+                modifiedFiles = incrementalCompilation.modifiedSources.map(::File),
+                removedFiles = incrementalCompilation.removedSources.map(::File),
+              )
+            } else {
+              SourcesChanges.Unknown
+            },
+          dependenciesSnapshotFiles =
+            incrementalCompilation.classpathSnapshots.map { Paths.get(it) },
+        ).apply {
+          // With these two options, a compilation that fails restores the class files and does
+          // not change the caches. The next compilation continues from the last success.
+          this[BaseIncrementalCompilationConfiguration.BACKUP_CLASSES] = true
+          this[BaseIncrementalCompilationConfiguration.KEEP_IC_CACHES_IN_MEMORY] = true
+          this[ASSURED_NO_CLASSPATH_SNAPSHOT_CHANGES] =
+            incrementalCompilation.classpathSnapshotsUnchanged
+        }.build()
+    return execute(errStream, configuration, operationBuilder)
+  }
+
+  override fun snapshotClasspathEntry(
+    classpathEntry: String,
+    snapshot: String,
+  ) {
+    val operation =
+      runtime.kotlinToolchains
+        .getToolchain<JvmPlatformToolchain>()
+        .classpathSnapshottingOperationBuilder(Paths.get(classpathEntry))
+        .apply {
+          this[JvmClasspathSnapshottingOperation.GRANULARITY] =
+            ClassSnapshotGranularity.CLASS_MEMBER_LEVEL
+        }.build()
+    runtime.kotlinToolchains.createBuildSession().use { session ->
+      session.executeOperation(operation).saveSnapshot(Paths.get(snapshot))
+    }
+  }
+
+  @OptIn(ExperimentalBuildToolsApi::class, ExperimentalCompilerArgument::class)
+  private fun compilationOperationBuilder(
+    compilationUnit: CompilationUnit,
+    configuration: CompilerConfiguration,
+    plugins: List<CompilerPluginSpec>,
+  ): JvmCompilationOperation.Builder {
     System.setProperty("zip.handler.uses.crc.instead.of.timestamp", "true")
 
     val operationBuilder =
@@ -169,6 +237,15 @@ class BuildToolsAPICompiler(
         compilationUnit.friendPaths.map { Paths.get(File(it).absolutePath) }
     }
 
+    return operationBuilder
+  }
+
+  /** Runs the operation in its own build session and returns the exit code of the compiler. */
+  private fun execute(
+    errStream: PrintStream,
+    configuration: CompilerConfiguration,
+    operationBuilder: JvmCompilationOperation.Builder,
+  ): Int {
     val result =
       runtime.kotlinToolchains.createBuildSession().use { session ->
         session.executeOperation(

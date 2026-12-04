@@ -83,6 +83,7 @@ class KotlinBuilder(
       STRICT_KOTLIN_DEPS("--strict_kotlin_deps"),
       REDUCED_CLASSPATH_MODE("--reduced_classpath_mode"),
       INSTRUMENT_COVERAGE("--instrument_coverage"),
+      INCREMENTAL_COMPILATION_INCOMPATIBLE("--incremental_compilation_incompatible"),
       BTAPI_IMPL_CLASSPATH("--btapi_impl_classpath"),
       INTERNAL_JVM_ABI_GEN_CLASSPATH("--internal_jvm_abi_gen_classpath"),
       INTERNAL_KAPT_CLASSPATH("--internal_kapt_classpath"),
@@ -121,15 +122,21 @@ class KotlinBuilder(
     args: List<String>,
   ): Pair<ArgMap, CompilationTaskContext> {
     check(args.isNotEmpty()) { "expected at least a single arg got: ${args.joinToString(" ")}" }
+    val flagfile = FLAGFILE_RE.matchEntire(args[0])?.groups?.get(1)
     val lines =
-      FLAGFILE_RE.matchEntire(args[0])?.groups?.get(1)?.let {
+      flagfile?.let {
         Files.readAllLines(FileSystems.getDefault().getPath(it.value), StandardCharsets.UTF_8)
       } ?: args
 
     val argMap = ArgMaps.from(lines)
     val info = buildTaskInfo(argMap, ctx.inputDigests)
     val context =
-      CompilationTaskContext(info, ctx.asPrintStream())
+      CompilationTaskContext(
+        info,
+        ctx.asPrintStream(),
+        // The flagfile holds the arguments. It is not an input of the compilation.
+        inputDigests = flagfile?.let { ctx.inputDigests - it.value } ?: ctx.inputDigests,
+      )
     return Pair(argMap, context)
   }
 
@@ -177,6 +184,8 @@ class KotlinBuilder(
         argMap.optionalSingle(
           KotlinBuilderFlags.ABI_JAR_REMOVE_DATA_CLASS_COPY_IF_CONSTRUCTOR_IS_PRIVATE,
         ) == "true"
+      incrementalCompilationIncompatible =
+        argMap.optionalSingle(KotlinBuilderFlags.INCREMENTAL_COMPILATION_INCOMPATIBLE) == "true"
     }
   }
 

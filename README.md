@@ -300,6 +300,50 @@ build --@rules_kotlin//kotlin/settings:experimental_build_tools_api=true
 Alternatively, enable it for a single toolchain via `define_kt_toolchain(experimental_build_tools_api = True)`
 or by giving the toolchain a `btapi_runtime`. Any of these switches is sufficient; all default to `False`.
 
+## Incremental compilation
+
+With the Build Tools API, a persistent worker can keep the incremental state of each target between builds. The
+worker then compiles only the sources that a change affects.
+
+**This feature is experimental and an explicit opt-in.** Enable the Build Tools API, and add a startup flag of the
+worker to your `.bazelrc` file:
+
+```
+build --@rules_kotlin//kotlin/settings:experimental_build_tools_api=true
+build --worker_extra_flag=KotlinCompile=--experimental_incremental_compilation
+```
+
+The flag is not a part of an action. Bazel does not run an action again when you add or remove the flag.
+
+The worker compares the inputs of a compilation with the inputs of the last successful compilation of the target:
+
+| Change | Sources that the worker compiles |
+| :--- | :--- |
+| A source of the target | The changed sources, and the sources that use a changed declaration |
+| A classpath jar below `bazel-out`, which is the output of another target | The sources that use a changed class member of the jar |
+| A classpath jar at another location, for example a Maven jar | Each source |
+| The order or the count of the classpath jars | Each source |
+| An option of the compiler, a compiler plugin, the compiler, or the JDK | Each source |
+
+The worker keeps the state in the directory `bazel-out/_kotlin_ic` of the execution root. `bazel clean` deletes the
+directory. Before you delete the directory yourself, stop the Bazel server with `bazel shutdown`.
+
+`--define=kt_trace=1` shows whether a compilation used the state. It shows the reason when the compilation did not.
+
+Limits:
+
+* The state needs a persistent worker without a sandbox. A sandboxed worker prints a warning and compiles without
+  state.
+* A target compiles without state when it has a source jar, an annotation processor, a KSP processor, or coverage
+  instrumentation.
+* The tag `kt_incremental_compilation_incompatible` makes a target compile without state.
+* A jar that is not below `bazel-out` must not hold a class that extends a class of a jar below `bazel-out`. The
+  worker does not find each source that a change of such a base class affects.
+* Without [pruning of transitive dependencies](#pruning-transitive-dependencies), the classpath of a target holds the
+  jars of its transitive dependencies. A dependency that you add to a target or remove from it then changes the
+  classpath of each target above it. Each of these targets compiles each source one time.
+* The worker does not delete the state of a target that you removed.
+
 # Pruning transitive dependencies
 
 The experimental transitive dependency pruning mode normally removes every transitive dependency from the Kotlin

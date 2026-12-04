@@ -19,11 +19,13 @@ package io.bazel.kotlin.builder.tasks.jvm.btapi
 import io.bazel.kotlin.compiler.CompilationUnit
 import io.bazel.kotlin.compiler.CompilerConfiguration
 import io.bazel.kotlin.compiler.CompilerPluginSpec
+import io.bazel.kotlin.compiler.IncrementalCompilationSpec
 import io.bazel.kotlin.compiler.KotlinBtapiCompiler
 import java.io.PrintStream
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.MethodHandles
 import java.lang.reflect.Proxy
+import kotlin.reflect.KFunction
 import kotlin.reflect.jvm.javaMethod
 
 /**
@@ -36,9 +38,12 @@ class BtapiInvoker(
 ) : KotlinBtapiCompiler {
   private val compilerImpl: Any
   private val execHandle: MethodHandle
+  private val execIncrementalHandle: MethodHandle
+  private val snapshotClasspathEntryHandle: MethodHandle
   private val compilationUnitDispatcher = Dispatcher(CompilationUnit::class.java)
   private val configurationDispatcher = Dispatcher(CompilerConfiguration::class.java)
   private val pluginDispatcher = Dispatcher(CompilerPluginSpec::class.java)
+  private val incrementalCompilationDispatcher = Dispatcher(IncrementalCompilationSpec::class.java)
 
   init {
     val compilerClass = btapiClassLoader.loadClass("io.bazel.kotlin.compiler.BuildToolsAPICompiler")
@@ -51,14 +56,18 @@ class BtapiInvoker(
           .newInstance(btImplClasspath as Any),
       )
 
-    val execMethod = checkNotNull(KotlinBtapiCompiler::exec.javaMethod)
-    execHandle =
-      MethodHandles.lookup().unreflect(
+    fun handleOf(function: KFunction<*>): MethodHandle {
+      val method = checkNotNull(function.javaMethod)
+      return MethodHandles.lookup().unreflect(
         compilerInterface.getMethod(
-          execMethod.name,
-          *execMethod.parameterTypes.map { it.counterpart() }.toTypedArray(),
+          method.name,
+          *method.parameterTypes.map { it.counterpart() }.toTypedArray(),
         ),
       )
+    }
+    execHandle = handleOf(KotlinBtapiCompiler::exec)
+    execIncrementalHandle = handleOf(KotlinBtapiCompiler::execIncremental)
+    snapshotClasspathEntryHandle = handleOf(KotlinBtapiCompiler::snapshotClasspathEntry)
   }
 
   override fun exec(
@@ -74,6 +83,29 @@ class BtapiInvoker(
       configurationDispatcher.applyTo(configuration),
       plugins.map(pluginDispatcher::applyTo),
     ) as Int
+
+  override fun execIncremental(
+    errStream: PrintStream,
+    compilationUnit: CompilationUnit,
+    configuration: CompilerConfiguration,
+    plugins: List<CompilerPluginSpec>,
+    incrementalCompilation: IncrementalCompilationSpec,
+  ): Int =
+    execIncrementalHandle.invoke(
+      compilerImpl,
+      errStream,
+      compilationUnitDispatcher.applyTo(compilationUnit),
+      configurationDispatcher.applyTo(configuration),
+      plugins.map(pluginDispatcher::applyTo),
+      incrementalCompilationDispatcher.applyTo(incrementalCompilation),
+    ) as Int
+
+  override fun snapshotClasspathEntry(
+    classpathEntry: String,
+    snapshot: String,
+  ) {
+    snapshotClasspathEntryHandle.invoke(compilerImpl, classpathEntry, snapshot)
+  }
 
   /**
    * The class's counterpart defined by the BTA implementation classloader

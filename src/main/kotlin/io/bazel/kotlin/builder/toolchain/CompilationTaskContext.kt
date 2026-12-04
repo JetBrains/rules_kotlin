@@ -32,6 +32,11 @@ class CompilationTaskContext(
       .getPath("")
       .toAbsolutePath()
       .toString() + File.separator,
+  /**
+   * The digest of each input of the compilation by its path, as Bazel sent it with the work
+   * request. Empty outside the persistent worker protocol.
+   */
+  val inputDigests: Map<String, String> = emptyMap(),
 ) {
   private val start = System.currentTimeMillis()
   private var timings: MutableList<String>?
