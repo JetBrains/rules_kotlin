@@ -1,6 +1,6 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `77f6d27e` (2026-12-03). It covers 54 commits, from `09145518` to `77f6d27e`, on top of upstream master `239007ef`
+Snapshot: `a16db5c5` (2026-12-05). It covers 56 commits, from `09145518` to `a16db5c5`, on top of upstream master `239007ef`
 ("Add Kover code coverage support (#1831)"). Together they touch 329 files: 277 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
@@ -14,8 +14,8 @@ commit was also the tip of `bazel-contrib/rules_kotlin` master (remote `upstream
    static Apple frameworks, all in hermetic, path-mapped and reproducible actions.
 2. **Kotlin Multiplatform on top.** One module compiled for the JVM, Android and konan targets as K2 fragments, plus
    Maven KMP dependencies, KSP, compile avoidance and the Android and iOS app integration.
-3. **Support the two need.** Kotlin release upgrades (Kotlin/Native is pinned apart from the JVM compiler), language
-   levels that Kotlin 2.5 accepts, docs, CI and examples.
+3. **Support the two need.** Kotlin release upgrades (Kotlin/Native is pinned apart from the JVM compiler, to a release
+   with a Build Tools API), language levels that Kotlin 2.5 accepts, docs, CI and examples.
 
 Nothing of the branch is released: no tag contains `09145518`. `CHANGELOG.md` holds two entries for the whole branch
 (`81e7457e`). One covers the Kotlin/Native and KMP support and cites #1682; the other covers the language levels and the
@@ -67,7 +67,7 @@ upgrade script.
 12. `706fca24` Port a Compose Multiplatform app to the KMP rules
     - kmp_maven: `redirect` variants, `extra_dependencies`, and hub variant names `<lib>.<platform>`.
     - `transitive_exports` on `kt_native_framework`, `exports` of any JavaInfo in the upstream `kt_jvm_import`, and
-      `KOTLIN_NATIVE_LLVM` per release.
+      `KOTLIN_NATIVE_LLVM` per release (one row, of the default release, since `a16db5c5`).
     - Its source sets in `runtime_deps` and the `kt_source_set` JavaInfo are gone.
 13. `9b3bb81c` Run KSP as a separate action for the KMP source sets, extend kmp_maven
     - `kt_jvm_ksp_sources`/`kt_native_ksp_sources` (`ksp.bzl`, `ksp_run.sh`, with the declared `generated` outputs validated).
@@ -81,6 +81,7 @@ upgrade script.
     - It turned ABI jars on by default for fragment libraries; `69f76b99` gated them behind `experimental_use_abi_jars`.
 16. `99b1d312` Automate Kotlin release upgrades
     - `scripts/upgrade_kotlin.sh`, `src/main/kotlin/io/bazel/kotlin/upgrade` and `docs/upgrading_kotlin.md`.
+    - Its tool kept the release of the JVM compiler pinned for Kotlin/Native; `a16db5c5` ended that.
     - `language_level.bzl`: language and API versions default to the compiler release (`toolchains.bzl`, CLI `BUILD.bazel`),
       reading `KOTLINC_VERSION` in `version.bzl` of the compiler repo (`compiler.bzl`).
     - Generated regions in the docs.
@@ -102,8 +103,10 @@ upgrade script.
       the fragments of shared labels with aliases.
 22. `c3bf80aa` Compile Kotlin/Native klibs through the Build Tools API
     - `experimental_native_build_tools_api` (on by default) and `BtapiKlibCompiler.kt`.
-    - `KOTLIN_NATIVE_VERSION = "2.5.20-dev-5696"` is a literal (the JVM compiler stays 2.4.21), with `KOTLIN_NATIVE_BTAPI`,
-      `btapi_sha256` and `upgrade_kotlin.sh upgrade-native`.
+    - `KOTLIN_NATIVE_VERSION` is a literal, `2.5.20-dev-5696` in this commit (the JVM compiler stays 2.4.21), with
+      `KOTLIN_NATIVE_BTAPI`, `btapi_sha256` and `upgrade_kotlin.sh upgrade-native`.
+    - It also pinned Kotlin/Native 2.4.21 and compiled a release without a Build Tools API runtime with konanc; both are
+      gone since `a16db5c5`, which moved the pin.
 23. `074283b0` Build and run a Kotlin/Native program with each of its build settings in an integration test
     - `//src/test/integration:native_compilation_modes_test`.
 24. `39f8e07c` Build the tools of a Kotlin/Native target for the JVM and fail analysis on inputs konanc and KSP cannot take
@@ -346,6 +349,39 @@ upgrade script.
       `label_flag` transition; `examples/native/variants` demonstrates the per-binary swap.
     - Docs name the one-version rule, Maven install-level fixes and intentional variants. No link
       sorting, per-binary exclude attribute or rules_kotlin transition rule is added.
+55. `d30e5036` Record the duplicate declaration link guard in the branch map
+    - This map up to `77f6d27e`, covering `e9f1bf1e` and `77f6d27e`.
+56. `a16db5c5` Require the Kotlin/Native Build Tools API and pin Kotlin/Native 2.5.20-dev-7220 alone
+    - Revises `c3bf80aa`, `99b1d312`, the per-release `KOTLIN_NATIVE_LLVM` rows of `706fca24`, and the version notes of
+      `77f6d27e` and `6c3ed718`. Kotlin/Native supports only releases with a Build Tools API, `2.5.20-dev-4986` or
+      newer. `KOTLIN_NATIVE_VERSION` moves from `2.5.20-dev-5696` to `2.5.20-dev-7220`, the only release in
+      `KOTLIN_NATIVE_PREBUILT`, `KOTLIN_NATIVE_LLVM`, `KOTLIN_NATIVE_BTAPI` and `native_konan_properties.bzl`. The JVM
+      compiler stays on 2.4.21.
+    - `native_compiler.bzl`: `kotlin_native_btapi_problems(version, sha256)` reports the runtime artifacts a tag lacks
+      for a release `KOTLIN_NATIVE_BTAPI` does not pin, naming `btapi_sha256` and the oldest supported release, and
+      `kotlin_native_btapi` fails for the same reason, so `kotlin_native.version(version = "2.4.21")` fails in the
+      extension. There is no version comparison in Starlark. Gone: the empty
+      `com_github_jetbrains_kotlin_native_btapi` repository and its BUILD file variant, the `None` of
+      `kotlin_native_btapi` and `kotlin_native_btapi_runtime`, and the guard for a default without an API in
+      `native.bzl`. `kotlin_native_btapi_repository` requires `sha256` and `urls`.
+    - `toolchains.bzl`: `btapi_runtime` takes `.jar` files only, without its "empty for a release without them" case.
+      `experimental_native_build_tools_api=false` still gives an empty `btapi_classpath` and the konanc klib
+      compilation of `KonanLauncher`; only the wording changed there and in the comments of the settings.
+    - Upgrade tool: `upgrade-native <new>` pins `<new>` and each `--keep`, and nothing else.
+      `KotlinRelease.FIRST_NATIVE_BTAPI` and `checkNativeBtapi` reject an older `<new>` or `--keep` before anything is
+      read, and `NativeRelease.btapiSha256` is not nullable. `upgrade <new> --keep <old>` keeps an older release
+      without the API for the JVM compiler only and logs it. The overrides of a release (`--emit-overrides`,
+      `check-compat`, the generated "Staying on Kotlin ..." sections) carry `kotlin_native.version` only for a release
+      the Kotlin/Native tables pin. `upgrade-native` rewrites those sections when it drops a release, and the rewrite
+      of buildifier's `KOTLIN_NATIVE_BTAPI = {}` is gone.
+    - The download of a release from GitHub stays (`_URL_TEMPLATE`, `nativeFromAssets`) for a later pin that is no dev
+      build; its tests use releases that do not exist (9.x). The link dependencies, the LLVM and the Xcode minimum
+      (15.4) are those of the pin before, and `BtapiKlibCompiler` is unchanged.
+    - `docs/kmp.md` (its "Staying on Kotlin/Native 2.4.21" section is gone), `docs/upgrading_kotlin.md`, the
+      Kotlin/Native entry of `CHANGELOG.md`, and the three version statements of `CompileAvoidance.md`. `docs/kotlin.md`
+      and the two example lockfiles did not change.
+    - The commit is unsigned and has no co-author trailer: the signer of the user was not available, and a
+      `commit-msg` hook of the user strips the trailer.
 
 ## Current public surface
 
@@ -355,7 +391,11 @@ upgrade script.
   `kt_multiplatform_test`, `kt_jvm_ksp_sources`, `kt_native_ksp_sources`.
 - Module extensions:
   - `@rules_kotlin//src/main/starlark/core/repositories:native.bzl` `kotlin_native`, with the root-only tags
-    `version(version, sha256, btapi_sha256)` and `targets(targets)`.
+    `version(version, sha256, btapi_sha256)` and `targets(targets)`. A release needs the checksums of the three Build
+    Tools API runtime artifacts (`kotlin-build-tools-cri-impl`, `kotlin-build-tools-impl`, `kotlin-daemon-client`),
+    from its row of `KOTLIN_NATIVE_BTAPI` or from `btapi_sha256`: without them the extension fails, naming the
+    release, `btapi_sha256` and that Kotlin/Native older than `2.5.20-dev-4986` is not supported. `sha256` is
+    optional as before: a release outside `KOTLIN_NATIVE_PREBUILT` downloads its distribution unverified without it.
   - `...:kmp_maven.bzl` `kmp_maven`, with `install(...)` and `resolver(version, sha256)`. An install is resolved
     once into the facts of `MODULE.bazel.lock` (Bazel 8.5 or newer), and updated with
     `bazel mod deps --lockfile_mode=update`. The environment variable `KMP_MAVEN_CREDENTIAL_HELPER` names a
@@ -395,7 +435,9 @@ upgrade script.
 - Build settings in `//kotlin/settings`:
   - `kotlin_platform_type` (`jvm`|`native`, scope `target`)
   - `experimental_native_header_klibs` (off)
-  - `experimental_native_build_tools_api` (on)
+  - `experimental_native_build_tools_api` (on): klib compilations run the Build Tools API of the release in-process;
+    off, they run the konanc command line. It selects between two ways to compile the same release: every release
+    has the runtime, also with the setting off.
   - `experimental_native_static_caches` (off): the libraries below a Kotlin/Native link compile into static caches,
     which the link reads, for a konan target whose distribution has a system cache and a link without `-opt`. A
     `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to the link of its test bundle.
@@ -407,7 +449,9 @@ upgrade script.
   `macos_arm64`, `ios_arm64` and `ios_simulator_arm64` on macOS only. `ios_x64` is in the hierarchy but rejected in `platforms`.
 - Versions:
   - JVM Kotlin `2.4.21` (`versions.bzl`, upstream).
-  - Kotlin/Native `2.5.20-dev-5696` (`native_compiler.bzl`), with `2.4.21` selectable through `kotlin_native.version`.
+  - Kotlin/Native `2.5.20-dev-7220` (`native_compiler.bzl`), the only release the Kotlin/Native tables pin. The
+    oldest supported one is `2.5.20-dev-4986`, the first with a Build Tools API; `2.4.21` fails in
+    `kotlin_native.version`.
   - bazel-kmp-resolver `0.5.0`, pinned with per-host checksums in `kmp_maven_impl.bzl`. Its download URL is
     `avan1235/bazel-kmp-resolver`, while `docs/kmp_dependencies.md` links the repository as `JetBrains/`.
 - Docs:
@@ -507,6 +551,15 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   `kt_multiplatform_library` selecting its native library on `native_<t>` of each listed target. It now selects on
   `//kotlin/native/platforms:native`.
 - `KOTLIN_NATIVE_VERSION` derived from the JVM compiler release.
+- Kotlin/Native 2.4.21, or any release older than `2.5.20-dev-4986`: its rows in `KOTLIN_NATIVE_PREBUILT` and
+  `KOTLIN_NATIVE_LLVM`, its `konan.properties` excerpts in the tests, and the "Staying on Kotlin/Native 2.4.21" section
+  of `docs/kmp.md` (`a16db5c5`).
+- The konanc fallback of a release without a Build Tools API runtime, "whatever the setting says": the empty
+  `com_github_jetbrains_kotlin_native_btapi` repository, `None` from `kotlin_native_btapi` and
+  `kotlin_native_btapi_runtime`, an empty `btapi_runtime` of the toolchain for such a release, and a nullable
+  `NativeRelease.btapiSha256`. A release without the checksums fails in the extension (`a16db5c5`).
+- `upgrade-native` keeping the release of the JVM compiler when no `--keep` is given, and overrides or "Staying on
+  Kotlin ..." sections that select Kotlin/Native of a release the Kotlin/Native tables do not pin (`a16db5c5`).
 - Fragments formed by listing one source label in several lists, named after those lists (`jvm-native`), with
   `fragment_name` and the `owners` of a derived fragment. Declare an alias instead (`262e0f73`).
 - The fallback for Bazel without `native.package_relative_label`, and diagnostics or migration tables for macro shapes that
@@ -645,14 +698,41 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     can change the result. No per-binary `exclude` or `substitutions` attribute: it would skew compilation and caches.
   - First-party duplicates follow the one-version rule; Maven conflicts are resolved in `kmp_maven.install`; intentional
     per-binary first-party variants use a user-defined `label_flag` transition, not a rules_kotlin wrapper rule.
+- Kotlin/Native releases (`a16db5c5`):
+  - `experimental_native_build_tools_api=false` and the konanc klib compilation it selects stay: a tested opt-out of
+    the in-process compilation (`NativeCompilationModesTest`), not version compatibility. A release needs the runtime
+    checksums with the setting off too.
+  - The floor is `2.5.20-dev-4986`, the first release with a Kotlin/Native Build Tools API. The rule in Starlark is
+    "every selected release has the checksums of the runtime", not a version comparison: the launcher
+    (`BtapiKlibCompiler`) already reports an older implementation, and the upgrade tool compares versions
+    (`KotlinRelease.FIRST_NATIVE_BTAPI`).
+  - A release without the checksums is a failure, not an unverified download of its runtime: an older release would
+    fail late, with nothing that names `btapi_sha256`.
+  - `upgrade <new> --keep <old>` accepts an older JVM release without a Kotlin/Native Build Tools API and keeps it
+    for the JVM compiler only, rather than rejecting it: rejecting would block the next JVM upgrade from 2.4.21.
+  - The GitHub release download of a Kotlin/Native distribution stays, for a later pin that is no dev build.
 
 ## Open ends at the snapshot
 
 - The messages of `1e3c123d` (a folded rename) and `e0f1b4c7` (the resolver) are stale. Reword them only when the user
   asks. `examples/kmp_app/README.md` also still says `kt_android_local_test` does not propagate rule `env` (and
   `AndroidPlatformTest.kt` checks `TEST_TMPDIR` instead), written in `b9da1fb9` before `5271895a`.
-- Kotlin/Native is pinned to the dev build `2.5.20-dev-5696`, for its Build Tools API. `scripts/upgrade_kotlin.sh
-  upgrade-native` moves it.
+- Kotlin/Native is pinned to the dev build `2.5.20-dev-7220`, for its Build Tools API: the newest 2.5.20 dev build of
+  the Kotlin dev Maven repository on 2026-12-04. `scripts/upgrade_kotlin.sh upgrade-native <new>` moves it and pins
+  `<new>` alone. `2.5.20-Beta1-1`, which the dev repository also lists, is no dev build and was not tried.
+- Kotlin/Native `2.5.20-dev-7220` (`a16db5c5`):
+  - It ran on a macOS arm64 host with Bazel 9.3.2, and through `//examples:native` with Bazel 7 and 8. A Linux exec
+    host did not run (`examples/native/e2e_linux_docker.sh`): its distribution was checked by its checksum and its
+    `konan.properties` only. `bazel test //src/... //docs/...` did not run on Bazel 7 and 8.
+  - A release other than the pinned one, selected with `btapi_sha256` or kept with `--keep`, has unit tests only.
+  - `scripts/upgrade_kotlin.sh check-compat 2.4.21` did not run beyond the overrides it starts from: it would test the
+    JVM compiler of 2.4.21 with the pinned Kotlin/Native.
+  - The ABI jar statements of `CompileAvoidance.md` beyond `compile_avoidance_test`, and its sealed hierarchy caveat,
+    were not measured again: the JVM compiler did not change.
+  - `examples/KMP_TESTING.md`, an untracked file of the user in the shared checkout, still names `2.5.20-dev-5696`.
+  - `a16db5c5` is unsigned, like `074283b0`, `39f8e07c`, `212eac0a`, `c6263b2b` and `81e7457e`, and so is the commit
+    that records it in this map: the signer of the user was not available. Signing them rewrites `kmp`, which is the
+    user's call.
 - Linux exec hosts were validated in CI and Docker only. Windows has no Kotlin/Native exec host.
 - No example compiles Kotlin/Native with a compiler plugin through the Build Tools API.
 - On Bazel 7 and 8, the launcher and KSP tool jars of native targets build in a second exec configuration.
@@ -730,8 +810,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     `bazel run` has `DebugTrace.kt:<line>`: which of the two a run took is not recorded.
   - A rule that expects one file from `DefaultInfo.files` of a binary gets the dSYM directory too.
 - Duplicate top-level declarations (`77f6d27e`):
-  - Kotlin/Native 2.4.21 accepts the warning-level option but does not report duplicates; the guard was verified with the
-    pinned 2.5.20-dev-5696 compiler.
+  - The guard was verified with the pinned compiler only, `2.5.20-dev-5696` and then `2.5.20-dev-7220`
+    (`native_duplicate_declarations_test`), not with another supported release.
   - The integration test and manual cache checks ran on macOS arm64 only, not a Linux host.
   - The setting promotes the `IR_LINKER_WARNING` category, so another warning in that category can also fail a link;
     error-by-default may expose existing overlapping Maven klibs, which should be fixed in the install.
