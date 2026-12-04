@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `354aaa92` (2026-12-03). It covers 52 commits, from `09145518` to `354aaa92`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 314 files: 262 added and 52 upstream files modified/deleted/renamed.
+Snapshot: `77f6d27e` (2026-12-03). It covers 54 commits, from `09145518` to `77f6d27e`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 329 files: 277 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -333,6 +333,19 @@ upgrade script.
     - When `RULES_KOTLIN_REPOSITORY_CACHE` is unset, `BazelIntegrationTestRunner.kt` keeps the download cache under
       `$TMPDIR` but disables the repo contents cache for Bazel 9 and newer.
     - A caller-provided cache remains unchanged; the fallback change supports the macOS native and KMP example tests.
+53. `e9f1bf1e` Record the nested Bazel cache fix and dSYM result in the branch map
+    - Updates the snapshot and records the runner fix and its validation context after `354aaa92`.
+54. `77f6d27e` Fail Kotlin/Native links on duplicate top-level declarations
+    - Revises `8acd01fb` (link action), `b5406adc` (`KonanLauncher`) and `73246a89` (static caches).
+    - Adds `experimental_native_duplicate_declarations` (`error` by default, `warning` to restore
+      the prior warning behavior) through the Native toolchain. Only links promote
+      `IR_LINKER_WARNING`; an explicit level in `link_opts` takes precedence, and cache actions
+      remain unchanged.
+    - `KonanLauncher` appends a Bazel-specific hint after konanc reports duplicate top-level
+      signatures. Analysis, launcher and real-compiler tests cover the guard and a user-defined
+      `label_flag` transition; `examples/native/variants` demonstrates the per-binary swap.
+    - Docs name the one-version rule, Maven install-level fixes and intentional variants. No link
+      sorting, per-binary exclude attribute or rules_kotlin transition rule is added.
 
 ## Current public surface
 
@@ -386,6 +399,8 @@ upgrade script.
   - `experimental_native_static_caches` (off): the libraries below a Kotlin/Native link compile into static caches,
     which the link reads, for a konan target whose distribution has a system cache and a link without `-opt`. A
     `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to the link of its test bundle.
+  - `experimental_native_duplicate_declarations` (`error` by default, or `warning`): Kotlin/Native links promote
+    duplicate declaration reports to errors unless a target sets its own `IR_LINKER_WARNING` level in `link_opts`.
 - Tags: `kt_native_header_klib_incompatible`, `kt_native_static_cache_incompatible`, and the existing
   `kt_abi_plugin_incompatible`.
 - Exec hosts are `linux-x86_64` and `macos-aarch64`. Konan targets: `linux_x64` and `linux_arm64` on both hosts;
@@ -412,8 +427,8 @@ upgrade script.
 | Launcher | `src/main/kotlin/io/bazel/kotlin/native/`: `KonanLauncher.kt`, `BtapiKlibCompiler.kt`, `StaticCache.kt` |
 | Test suite | `src/main/kotlin/io/bazel/kotlin/kmp/`: `MultiplatformTestSuite.kt` |
 | Upgrade tool | `src/main/kotlin/io/bazel/kotlin/upgrade/`, `scripts/upgrade_kotlin.sh` |
-| Tests | `src/test/starlark/internal/{native,kmp}/`, `src/test/starlark/internal/jvm/{kmp_fragments_test,toolchain_language_level_test}.bzl`, `src/test/starlark/{native_repositories_test,native_konan_properties,kmp_maven_test,kmp_maven_manifest}.bzl`, `src/test/starlark/rules/import_exports_tests.bzl`, `src/test/kotlin/io/bazel/kotlin/{native,upgrade,kmp}/`, `src/test/kotlin/io/bazel/kotlin/builder/tasks/AbsoluteFragmentSourcesTest.kt`, `src/test/integration/{CompileAvoidanceTest,NativeCompilationModesTest,NativeXctestTest,AndroidLocalTestCoverageTest}.kt` |
-| Examples | `examples/native`, `examples/kmp`, `examples/kmp_app` |
+| Tests | `src/test/starlark/internal/{native,kmp}/`, `src/test/starlark/internal/jvm/{kmp_fragments_test,toolchain_language_level_test}.bzl`, `src/test/starlark/{native_repositories_test,native_konan_properties,kmp_maven_test,kmp_maven_manifest}.bzl`, `src/test/starlark/rules/import_exports_tests.bzl`, `src/test/kotlin/io/bazel/kotlin/{native,upgrade,kmp}/`, `src/test/kotlin/io/bazel/kotlin/builder/tasks/AbsoluteFragmentSourcesTest.kt`, `src/test/integration/{CompileAvoidanceTest,NativeCompilationModesTest,NativeXctestTest,NativeDuplicateDeclarationsTest,AndroidLocalTestCoverageTest}.kt` |
+| Examples | `examples/native` (including `variants`), `examples/kmp`, `examples/kmp_app` |
 | Other | `docs/kmp.md`, `docs/kmp_dependencies.md`, `docs/upgrading_kotlin.md`, `third_party/rules_android_bzl_library_visibility.patch`, `.agents/skills/kmp-branch-scope/` (this skill) |
 
 ## Upstream files the branch modifies, and why
@@ -445,7 +460,7 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `KotlinAbstractTestBuilder.java`, `KotlinJvmTestBuilder.java`: 2.0 becomes 2.2.
   - Root `BUILD`: the ktlint fix target of the upgrade tool.
   - `examples/{android/bzl,dagger,deps/bzl}`: language level 2.3.
-- **Settings**: `kotlin/settings/BUILD.bazel` and `BUILD.release.bazel` declare the four settings and `:android`.
+- **Settings**: `kotlin/settings/BUILD.bazel` and `BUILD.release.bazel` declare the five settings and `:android`.
 - **Packaging**:
   - `kotlin/BUILD`, `kotlin/BUILD.release.bazel` (keeps `kmp.bzl` out of the release filegroup).
   - `kotlin/internal/BUILD` and `BUILD.release.bazel`.
@@ -623,6 +638,13 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - The launcher deletes `Relocations` rather than rewriting it.
   - No dSYM for `kt_native_framework` and `kt_native_xctest_library`, which keep the flag with `-g` too, and none
     for the Linux targets.
+- Duplicate top-level declarations (`77f6d27e`):
+  - The guard is link-only: konanc sees the full klib closure there, and every duplicate a cache action could report is
+    also in the link above it. Cache actions keep their warning behavior.
+  - No sorted `-l` order: it would make an arbitrary winner deterministic, not resolve the duplicate, and static caches
+    can change the result. No per-binary `exclude` or `substitutions` attribute: it would skew compilation and caches.
+  - First-party duplicates follow the one-version rule; Maven conflicts are resolved in `kmp_maven.install`; intentional
+    per-binary first-party variants use a user-defined `label_flag` transition, not a rules_kotlin wrapper rule.
 
 ## Open ends at the snapshot
 
@@ -707,6 +729,12 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `debug_trace_test` passes when either the trace of an exception the test catches or the log of a failing
     `bazel run` has `DebugTrace.kt:<line>`: which of the two a run took is not recorded.
   - A rule that expects one file from `DefaultInfo.files` of a binary gets the dSYM directory too.
+- Duplicate top-level declarations (`77f6d27e`):
+  - Kotlin/Native 2.4.21 accepts the warning-level option but does not report duplicates; the guard was verified with the
+    pinned 2.5.20-dev-5696 compiler.
+  - The integration test and manual cache checks ran on macOS arm64 only, not a Linux host.
+  - The setting promotes the `IR_LINKER_WARNING` category, so another warning in that category can also fail a link;
+    error-by-default may expose existing overlapping Maven klibs, which should be fixed in the install.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
@@ -714,9 +742,10 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 ## How the branch validates a change
 
 - `bazel test //src/... //docs/...` runs the analysis and unit tests, `KonanLauncherTest`, `MultiplatformTestSuiteTest`, the
-  upgrade tests, `compile_avoidance_test`, `native_compilation_modes_test`, `native_xctest_test` and
-  `android_local_test_coverage_test` (pass `--test_env=RULES_KOTLIN_REPOSITORY_CACHE=$(bazel info repository_cache)` when
-  nested Bazel downloads hit Maven Central rate limits).
+  upgrade tests, `compile_avoidance_test`, `native_compilation_modes_test`, `native_duplicate_declarations_test`,
+  `native_xctest_test` and `android_local_test_coverage_test` (pass
+  `--test_env=RULES_KOTLIN_REPOSITORY_CACHE=$(bazel info repository_cache)` when nested Bazel downloads hit Maven Central
+  rate limits).
 - `bazel run //docs:write_docs` runs after any rule or attr doc change.
 - `bazel test //examples:native //examples:kmp //examples:kmp_app` runs the nested Bazel tests against the release
   archive. Use `--test_env=RULES_KOTLIN_REPOSITORY_CACHE=$(bazel info repository_cache)` for a persistent repository
