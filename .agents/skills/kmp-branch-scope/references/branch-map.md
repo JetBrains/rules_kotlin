@@ -1,6 +1,6 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `a16db5c5` (2026-12-05). It covers 56 commits, from `09145518` to `a16db5c5`, on top of upstream master `239007ef`
+Snapshot: `50d37764` (2026-12-05). It covers 58 commits, from `09145518` to `50d37764`, on top of upstream master `239007ef`
 ("Add Kover code coverage support (#1831)"). Together they touch 329 files: 277 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
@@ -264,7 +264,8 @@ upgrade script.
     - `klib.bzl`: `kt_native_cache` (`-produce static_cache`, `-g`, `-Xadd-cache`, `-Xcache-directory` of the output,
       the system cache and the ABI trees of the deps, `-l` of their compile klibs, and
       `-Xpartial-linkage-loglevel=error` for a `kt_native_library` only), and `caches` of `kt_native_link`.
-      `link_native` passes none with `-opt` in `link_opts`.
+      `link_native` passes none with `-opt` in `link_opts`, and since `50d37764` none for a link that tolerates
+      duplicate declarations.
     - `KonanLauncher` takes `--cache-output`, `--cache-abi-output` and `--cache-host`; `StaticCache.kt` gives the
       archive members the mode 644, rewrites `host=` of `metadata.properties` and writes the ABI tree
       (`<name>.kncache_abi`: `ir/`, `bin/bitcode_deps`, and empty files for the rest of `bin/`).
@@ -279,9 +280,10 @@ upgrade script.
       cache of a platform library is one object file whose unused declarations refer to system libraries the bundle
       does not link. `//shared:shared_test_ios` of `examples/kmp_app` had 196 undefined symbols, from the caches of
       `platform.posix` (`_res_9_*`) and `platform.darwin` (`_BZ2_*`, `_dns_*`, `_at_*`, `_compression_*`).
-    - `link.bzl`: `link_reads_caches(ctx)`, true when the toolchain has `static_caches` and `link_opts` has no `-opt`;
-      `link_native` calls it. `xctest.bzl`: the library adds `_CACHED_LINK_FLAGS`, `-Wl,-dead_strip`, to the
-      `user_link_flags` of its `CcInfo` under the same condition. With the setting off, the flags are as before.
+    - `link.bzl`: `link_reads_caches(ctx)`, true when the toolchain has `static_caches` and `link_opts` has no `-opt`
+      (and, since `50d37764`, the link fails on duplicate declarations); `link_native` calls it. `xctest.bzl`: the
+      library adds `_CACHED_LINK_FLAGS`, `-Wl,-dead_strip`, to the `user_link_flags` of its `CcInfo` under the same
+      condition. With the setting off, the flags are as before.
     - `cache_test.bzl`: the flag with the caches of the deps and with the system cache alone, none with `-opt` and none
       with the setting off. `NativeXctestTest.kt`: the iOS source calls `platform.posix` and `platform.darwin`, and the
       suite runs once more with the setting on. "Test bundles" under "Static caches" in `docs/kmp.md`, and the
@@ -349,6 +351,8 @@ upgrade script.
       `label_flag` transition; `examples/native/variants` demonstrates the per-binary swap.
     - Docs name the one-version rule, Maven install-level fixes and intentional variants. No link
       sorting, per-binary exclude attribute or rules_kotlin transition rule is added.
+    - A link at another level than `error` still read static caches, and the hint and the docs said that caches can
+      change which implementation runs; `50d37764` ended both.
 55. `d30e5036` Record the duplicate declaration link guard in the branch map
     - This map up to `77f6d27e`, covering `e9f1bf1e` and `77f6d27e`.
 56. `a16db5c5` Require the Kotlin/Native Build Tools API and pin Kotlin/Native 2.5.20-dev-7220 alone
@@ -382,6 +386,33 @@ upgrade script.
       and the two example lockfiles did not change.
     - The commit is unsigned and has no co-author trailer: the signer of the user was not available, and a
       `commit-msg` hook of the user strips the trailer.
+57. `40274e2f` Record the required Kotlin/Native Build Tools API and the 2.5.20-dev-7220 pin in the branch map
+    - This map up to `a16db5c5`, covering `d30e5036` and `a16db5c5`.
+58. `50d37764` Link Kotlin/Native without static caches when the link tolerates duplicate declarations
+    - Revises `77f6d27e`, and the cache conditions of `73246a89` and `a3065249`. With static caches on, a link that
+      tolerated a duplicate (the setting `warning`, or a level other than `error` in `link_opts`) still read the
+      caches. The cache of a library compiled against one klib of a duplicate class kept that layout, the link took
+      the class of the klib first in `-l` order, and the binary read a field out of its object: `x=4342890496` for 42
+      in the fixture of the integration test. Such a link now reads no cache, the system cache included, and compiles
+      every klib, like a link with `-opt`: its binary is the one of a build without caches.
+    - `klib.bzl`: `duplicate_declarations_level(tc, opts)`, the level of the `-Xwarning-level=IR_LINKER_WARNING:`
+      option among `opts`, else `tc.duplicate_declarations`. `kt_native_link` decides with it whether to add `:error`,
+      and its arguments are as before. `link.bzl`: `link_reads_caches` also requires that level to be `error`, read
+      from `link_opts`, so `link_native` and the `-Wl,-dead_strip` of `xctest.bzl` follow it. `toolchains.bzl`,
+      `cache.bzl` and the cache actions are unchanged, and so is every action with the caches off.
+    - `cache_test.bzl`: with caches on, no cache argument or input under the setting `warning` and with the level
+      `warning` in `link_opts`, the caches with the level `error` in `link_opts` under the setting `warning`, and no
+      `-Wl,-dead_strip` for an XCTest library under the setting `warning`. `NativeDuplicateDeclarationsTest.kt`: two
+      libraries declare `layout.Base` with different fields, `derived` is compiled against one and the binaries list
+      the other first; `x=42` with and without caches for the setting and for the `link_opts` level, no
+      `-Xcache-directory` in those links, a failure with `-nowarn` and caches, and the strict link of the
+      `label_flag` swap reads the caches.
+    - `DUPLICATE_DECLARATIONS_HINT` of `KonanLauncher` no longer names static caches as a cause and says that a
+      tolerant link reads none. "Static caches" and "Duplicate declarations" of `docs/kmp.md`, the docs of `link_opts`
+      and of `kt_native_xctest_library`, the comments of the two settings, `CompileAvoidance.md`, the regenerated
+      `docs/kotlin.md` and the duplicate-declarations line of `CHANGELOG.md`.
+    - The commit is unsigned and has no co-author trailer: the signer of the user did not answer and then failed, the
+      user chose an unsigned commit, and the `commit-msg` hook of the user strips the trailer.
 
 ## Current public surface
 
@@ -439,10 +470,12 @@ upgrade script.
     off, they run the konanc command line. It selects between two ways to compile the same release: every release
     has the runtime, also with the setting off.
   - `experimental_native_static_caches` (off): the libraries below a Kotlin/Native link compile into static caches,
-    which the link reads, for a konan target whose distribution has a system cache and a link without `-opt`. A
-    `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to the link of its test bundle.
+    which the link reads, for a konan target whose distribution has a system cache and a link without `-opt` that
+    fails on duplicate declarations. A `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
+    the link of its test bundle.
   - `experimental_native_duplicate_declarations` (`error` by default, or `warning`): Kotlin/Native links promote
     duplicate declaration reports to errors unless a target sets its own `IR_LINKER_WARNING` level in `link_opts`.
+    A link whose level is not `error` reads no static cache and compiles every klib.
 - Tags: `kt_native_header_klib_incompatible`, `kt_native_static_cache_incompatible`, and the existing
   `kt_abi_plugin_incompatible`.
 - Exec hosts are `linux-x86_64` and `macos-aarch64`. Konan targets: `linux_x64` and `linux_arm64` on both hosts;
@@ -694,10 +727,26 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 - Duplicate top-level declarations (`77f6d27e`):
   - The guard is link-only: konanc sees the full klib closure there, and every duplicate a cache action could report is
     also in the link above it. Cache actions keep their warning behavior.
-  - No sorted `-l` order: it would make an arbitrary winner deterministic, not resolve the duplicate, and static caches
-    can change the result. No per-binary `exclude` or `substitutions` attribute: it would skew compilation and caches.
+  - No sorted `-l` order: it would make an arbitrary winner deterministic, not resolve the duplicate. No per-binary
+    `exclude` or `substitutions` attribute: it would skew compilation and caches.
   - First-party duplicates follow the one-version rule; Maven conflicts are resolved in `kmp_maven.install`; intentional
     per-binary first-party variants use a user-defined `label_flag` transition, not a rules_kotlin wrapper rule.
+- Static caches of a link that tolerates duplicates (`50d37764`):
+  - Only a link that fails on duplicate declarations reads caches. The klibs of a cache action are among those of the
+    link above it, so without a duplicate among the klibs of the link each declaration has one klib, and a cache and
+    the link resolve it alike. That konanc reports every duplicate among the klibs passed with `-l` was read in the
+    Kotlin sources (`KlibDAGBuilderImpl`), not measured beyond the tests.
+  - Decided at analysis in `link_reads_caches`, not in the toolchain: `static_caches` of the toolchain does not
+    depend on the level, as a target can set the level `error` in `link_opts` under the setting `warning`.
+  - A tolerant link drops the caches. Not an analysis failure: the setting `warning` stays the way to keep a build
+    with duplicates working, with caches on or off. Not a warning. Not a strict link in `KonanLauncher` that links
+    again without caches when it fails: a link runs once. The price is that a tolerant link without a duplicate
+    loses the caches too.
+  - No caches per link, as Gradle builds them: which klib wins a duplicate is known only when konanc reads the
+    klibs, an aspect cannot see the link above it, and such caches would not be shared between binaries.
+  - Every level but `error` is tolerant, and only `-Xwarning-level=IR_LINKER_WARNING:<level>` of `link_opts` sets
+    one: `-nowarn` leaves a link strict, and it fails on a duplicate.
+  - Cache actions keep their level, as in `77f6d27e`.
 - Kotlin/Native releases (`a16db5c5`):
   - `experimental_native_build_tools_api=false` and the konanc klib compilation it selects stay: a tested opt-out of
     the in-process compilation (`NativeCompilationModesTest`), not version compatibility. A release needs the runtime
@@ -815,6 +864,23 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - The integration test and manual cache checks ran on macOS arm64 only, not a Linux host.
   - The setting promotes the `IR_LINKER_WARNING` category, so another warning in that category can also fail a link;
     error-by-default may expose existing overlapping Maven klibs, which should be fixed in the install.
+- Static caches of a link that tolerates duplicates (`50d37764`):
+  - A tolerant link reads no cache, also not those compiled against the klibs it resolves to. konanc checks the
+    dependencies of the caches it builds itself (`CachedLibraries`, `CacheBuilder`, read, not run), not of those
+    passed with `-Xcache-directory`. A check there would keep the matching caches; it is a change of the compiler
+    and was not proposed upstream.
+  - A build with the setting `warning` for every target gets no speed-up from the caches. Its overlapping Maven
+    klibs are fixed in `kmp_maven.install`.
+  - A duplicate with the standard library, or with a platform library of the distribution that the link does not
+    refer to, is not reported by konanc, as before. This was read in the Kotlin sources, not tried.
+  - `warning` is the only tolerant level that a test or a run used. `-nowarn` was tried with caches on.
+  - It ran on a macOS arm64 host with Bazel 9.3.2 only: no Linux host, and no `bazel test //src/... //docs/...` on
+    Bazel 7 and 8.
+  - `../kn-static-cache-demo`, a workspace of the user outside the repository, showed the fault: its cases 6 and 8
+    printed `b.x=4331208704` and `b.x=4307894272`, and print `b.x=42` against the tree of `50d37764`. Its README was
+    not updated.
+  - `50d37764` is unsigned, and so is the commit that records it in this map: the signer of the user did not answer
+    and then failed, and the user chose unsigned commits.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
