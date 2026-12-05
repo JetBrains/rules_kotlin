@@ -105,6 +105,22 @@ def collect_compile_klib_deps(konan_target, deps):
     _check_klib_deps(konan_target, deps)
     return depset(transitive = [dep[KtKlibInfo].transitive_compile_klibs for dep in deps])
 
+def duplicate_declarations_level(tc, opts):
+    """The level at which a link reports duplicate top-level declarations among its klibs.
+
+    Args:
+      tc: the Kotlin/Native toolchain of the link.
+      opts: the konanc options of the link.
+
+    Returns:
+      The level `opts` set for IR_LINKER_WARNING, of which konanc accepts one, else the one of the
+      build setting experimental_native_duplicate_declarations. Only at `error` does the link fail.
+    """
+    for opt in opts:
+        if opt.startswith(_IR_LINKER_WARNING_LEVEL):
+            return opt[len(_IR_LINKER_WARNING_LEVEL):]
+    return tc.duplicate_declarations
+
 def _konanc_args(
         ctx,
         tc,
@@ -380,7 +396,8 @@ def kt_native_link(
         code the link takes from them, with that of the libraries of the distribution from the
         system cache of the toolchain, which must have static caches. It compiles the other klibs.
         A cache is among them with those of the klibs its klib depends on. None links without
-        caches: it compiles every klib.
+        caches: it compiles every klib, as a link that tolerates duplicate declarations must (see
+        link_reads_caches of link.bzl).
       extra_args: the konanc options of the rule, e.g. -generate-test-runner.
       extra_outputs: the Files konanc writes next to `output`, e.g. the C header of a static library,
         `lib<name>_api.h`.
@@ -394,9 +411,11 @@ def kt_native_link(
     # Light debug info increases the binary size; an Apple dSYM would be empty with the execroot map.
     if dsym == None:
         args.add("-Xadd-light-debug=disable")
-    if (tc.duplicate_declarations == "error" and
-        not any([arg.startswith(_IR_LINKER_WARNING_LEVEL) for arg in extra_args + opts])):
-        args.add(_IR_LINKER_WARNING_LEVEL + "error")
+
+    # The level of the build setting, unless the options have one: konanc rejects a second.
+    error_level = _IR_LINKER_WARNING_LEVEL + "error"
+    if duplicate_declarations_level(tc, extra_args + opts) == "error" and error_level not in extra_args + opts:
+        args.add(error_level)
     args.add_all(extra_args)
 
     # konanc needs the included klib as an absolute path, and not also with -l: it would see two

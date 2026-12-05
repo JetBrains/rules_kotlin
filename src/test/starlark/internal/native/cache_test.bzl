@@ -34,11 +34,15 @@ load(
     "prefixed",
     "single_action",
     "tool_arguments",
+    "with_duplicate_declarations",
     "with_fake_cc_toolchain",
     "with_static_caches",
 )
 
 _CACHE_DIRECTORY = "-Xcache-directory="
+
+# The konanc option with the level at which a link reports duplicate top-level declarations.
+_DUPLICATE_DECLARATIONS_LEVEL = "-Xwarning-level=IR_LINKER_WARNING:"
 
 # The flag with which the linker of a test bundle drops the code nothing refers to.
 _DEAD_STRIP = "-Wl,-dead_strip"
@@ -135,6 +139,9 @@ def _cache_info_test_impl(ctx):
 _LINUX_ARM64 = with_static_caches(for_target("linux_arm64"))
 _IOS_SIMULATOR_ARM64 = with_static_caches(for_target("ios_simulator_arm64"))
 
+# With caches on and the build setting experimental_native_duplicate_declarations at warning.
+_LINUX_ARM64_WITH_DUPLICATE_WARNINGS = with_duplicate_declarations(_LINUX_ARM64, "warning")
+
 # The linux_arm64 toolchain of a distribution without a system cache for the target.
 _LINUX_ARM64_WITHOUT_SYSTEM_CACHE = dict(_LINUX_ARM64, **{
     "//command_line_option:extra_toolchains": [
@@ -210,6 +217,23 @@ unstaged_link_with_static_caches_test = analysistest.make(
     _unstaged_link_test_impl,
     config_settings = with_static_caches(for_target("macos_arm64")),
     expect_failure = True,
+)
+
+# With both build settings: static caches on, and duplicate declarations as warnings.
+uncached_link_with_duplicate_warnings_test = analysistest.make(
+    _uncached_link_test_impl,
+    attrs = _LINK_ATTRS,
+    config_settings = _LINUX_ARM64_WITH_DUPLICATE_WARNINGS,
+)
+cached_link_with_duplicate_warnings_test = analysistest.make(
+    _cached_link_test_impl,
+    attrs = _LINK_ATTRS,
+    config_settings = _LINUX_ARM64_WITH_DUPLICATE_WARNINGS,
+)
+xctest_dead_strip_with_duplicate_warnings_test = analysistest.make(
+    _xctest_dead_strip_test_impl,
+    attrs = _DEAD_STRIP_ATTRS,
+    config_settings = with_duplicate_declarations(with_fake_cc_toolchain(_IOS_SIMULATOR_ARM64), "warning"),
 )
 
 cache_info_test = analysistest.make(
@@ -378,6 +402,20 @@ def native_cache_test_suite(name):
         deps = [":cache_mid"],
     )
     kt_native_binary(
+        name = "cache_hello_duplicate_warnings",
+        srcs = ["testdata/main.kt"],
+        link_opts = [_DUPLICATE_DECLARATIONS_LEVEL + "warning"],
+        tags = ["manual"],
+        deps = [":cache_mid"],
+    )
+    kt_native_binary(
+        name = "cache_hello_duplicate_errors",
+        srcs = ["testdata/main.kt"],
+        link_opts = [_DUPLICATE_DECLARATIONS_LEVEL + "error"],
+        tags = ["manual"],
+        deps = [":cache_mid"],
+    )
+    kt_native_binary(
         name = "cache_hello_above_tagged",
         srcs = ["testdata/main.kt"],
         tags = ["manual"],
@@ -428,8 +466,8 @@ def native_cache_test_suite(name):
     )
 
     # The test bundle of a library whose link reads caches strips dead code, also when the link
-    # reads the system cache alone. With -opt, and without the build setting, it links as it does
-    # in a build without caches.
+    # reads the system cache alone. With -opt, with duplicate declarations as warnings, and without
+    # the build setting, it links as it does in a build without caches.
     cached_xctest_dead_strip_test(
         name = "cache_xctest_dead_strip_test",
         target_under_test = ":cache_mid_xctests",
@@ -445,6 +483,11 @@ def native_cache_test_suite(name):
     cached_xctest_dead_strip_test(
         name = "cache_xctest_opt_dead_strip_test",
         target_under_test = ":cache_mid_xctests_opt",
+        target_compatible_with = not_on_windows(),
+    )
+    xctest_dead_strip_with_duplicate_warnings_test(
+        name = "cache_xctest_duplicate_warnings_dead_strip_test",
+        target_under_test = ":cache_mid_xctests",
         target_compatible_with = not_on_windows(),
     )
     uncached_xctest_dead_strip_test(
@@ -497,6 +540,31 @@ def native_cache_test_suite(name):
         name = "cache_without_system_cache_link_test",
         target_under_test = ":cache_hello",
         klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+
+    # A link that does not fail on duplicate top-level declarations reads no cache: a cache holds
+    # the code of its klib against the declarations of the deps of that klib, and the link may pick
+    # another klib for one of them. The level is that of the build setting, unless the link_opts
+    # have one.
+    uncached_link_with_duplicate_warnings_test(
+        name = "cache_duplicate_warnings_link_test",
+        target_under_test = ":cache_hello",
+        klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+    uncached_link_with_static_caches_test(
+        name = "cache_duplicate_warnings_link_opts_link_test",
+        target_under_test = ":cache_hello_duplicate_warnings",
+        klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+    cached_link_with_duplicate_warnings_test(
+        name = "cache_duplicate_errors_link_opts_link_test",
+        target_under_test = ":cache_hello_duplicate_errors",
+        caches = mid_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
         target_compatible_with = not_on_windows(),
     )
 
@@ -582,6 +650,9 @@ def native_cache_test_suite(name):
         name = name,
         tests = [
             ":cache_binary_link_test",
+            ":cache_duplicate_errors_link_opts_link_test",
+            ":cache_duplicate_warnings_link_opts_link_test",
+            ":cache_duplicate_warnings_link_test",
             ":cache_framework_link_test",
             ":cache_info_above_tagged_test",
             ":cache_info_exports_test",
@@ -604,6 +675,7 @@ def native_cache_test_suite(name):
             ":cache_unstaged_link_fails_test",
             ":cache_without_system_cache_link_test",
             ":cache_xctest_dead_strip_test",
+            ":cache_xctest_duplicate_warnings_dead_strip_test",
             ":cache_xctest_link_test",
             ":cache_xctest_opt_dead_strip_test",
             ":cache_xctest_without_deps_dead_strip_test",

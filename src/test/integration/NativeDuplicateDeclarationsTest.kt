@@ -9,7 +9,15 @@ import java.nio.charset.StandardCharsets.UTF_8
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 
-/** Checks duplicate declaration links and a per-binary `label_flag` swap with the real compiler. */
+/**
+ * Checks duplicate declaration links and a per-binary `label_flag` swap with the real compiler.
+ *
+ * Two libraries declare `layout.Base` with different fields, `derived` is compiled against the one
+ * without a field, and the binaries list the other first. A static cache of `derived` has the
+ * layout of the `Base` it was compiled against, so a link that tolerates the duplicate and reads
+ * that cache gives a binary that reads the field out of its object. Such a link must read no
+ * cache: the binary prints what it prints in a build without caches.
+ */
 class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
   @Test
   fun duplicateGuardAndBackendSwapWorkWithAndWithoutStaticCaches() {
@@ -96,6 +104,42 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
           deps = [":backend_v1", ":backend_v2", ":consumer"],
           link_opts = ["-Xwarning-level=IR_LINKER_WARNING:warning"],
       )
+
+      kt_native_library(
+          name = "layout_empty",
+          srcs = ["LayoutEmpty.kt"],
+      )
+
+      kt_native_library(
+          name = "layout_field",
+          srcs = ["LayoutField.kt"],
+      )
+
+      kt_native_library(
+          name = "derived",
+          srcs = ["Derived.kt"],
+          deps = [":layout_empty"],
+      )
+
+      kt_native_binary(
+          name = "layout",
+          srcs = ["LayoutMain.kt"],
+          deps = [":layout_field", ":derived"],
+      )
+
+      kt_native_binary(
+          name = "layout_override",
+          srcs = ["LayoutMain.kt"],
+          deps = [":layout_field", ":derived"],
+          link_opts = ["-Xwarning-level=IR_LINKER_WARNING:warning"],
+      )
+
+      kt_native_binary(
+          name = "layout_nowarn",
+          srcs = ["LayoutMain.kt"],
+          deps = [":layout_field", ":derived"],
+          link_opts = ["-nowarn"],
+      )
       """.trimIndent(),
     )
     workspace.resolve("defs.bzl").writeText(
@@ -159,6 +203,39 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
       fun main() {
           println(backendVersion())
           println(consumerVersion())
+      }
+      """.trimIndent(),
+    )
+    workspace.resolve("LayoutEmpty.kt").writeText(
+      """
+      package layout
+
+      open class Base
+      """.trimIndent(),
+    )
+    workspace.resolve("LayoutField.kt").writeText(
+      """
+      package layout
+
+      open class Base {
+          var x: Long = 42L
+      }
+      """.trimIndent(),
+    )
+    workspace.resolve("Derived.kt").writeText(
+      """
+      package layout
+
+      class Derived(val y: Any) : Base()
+      """.trimIndent(),
+    )
+    workspace.resolve("LayoutMain.kt").writeText(
+      """
+      import layout.Derived
+
+      fun main() {
+          val derived = Derived("hello")
+          println("y=${'$'}{derived.y}, x=${'$'}{derived.x}")
       }
       """.trimIndent(),
     )
@@ -237,6 +314,48 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
       hint in overrideBuild,
     )
 
+    // A link that tolerates the duplicate, by the build setting or by its link_opts, reads no
+    // cache: with caches on, its binary is the one of the build without them.
+    val tolerantLinks =
+      mapOf("//:layout" to listOf(warningSetting), "//:layout_override" to emptyList())
+    for ((target, tolerance) in tolerantLinks) {
+      for (caches in listOf(emptyList(), listOf(cachesSetting))) {
+        val mode = if (caches.isEmpty()) "without static caches" else "with static caches"
+        assertEquals(
+          "$target $mode",
+          "y=hello, x=42",
+          bazel(
+            "run",
+            *baseFlags.toTypedArray(),
+            *tolerance.toTypedArray(),
+            *caches.toTypedArray(),
+            target,
+          ).getOrThrow().stdOut.toString(UTF_8).trim(),
+        )
+      }
+      val link =
+        actions(
+          bazel(
+            "aquery",
+            *baseFlags.toTypedArray(),
+            *tolerance.toTypedArray(),
+            cachesSetting,
+            "mnemonic(\"KotlinNativeLink\", $target)",
+          ).getOrThrow().stdOut.toString(UTF_8),
+        ).single()
+      assertEquals(
+        "$target reads no cache with static caches",
+        emptyList<String>(),
+        arguments(link).filter { it.startsWith(CACHE_DIRECTORY) },
+      )
+    }
+
+    // An option that hides warnings does not make a link tolerate the duplicate.
+    assertDuplicateFailure(
+      "duplicate link with -nowarn and static caches",
+      bazel("build", *baseFlags.toTypedArray(), cachesSetting, "//:layout_nowarn"),
+    )
+
     for (flags in listOf(emptyList(), listOf(cachesSetting))) {
       val mode = if (flags.isEmpty()) "without static caches" else "with static caches"
       assertEquals(
@@ -291,6 +410,13 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
           "mnemonic(\"KotlinNativeStaticCache\", deps(//:app_v2))",
         ).getOrThrow().stdOut.toString(UTF_8),
       )
+
+    // The link that fails on a duplicate reads the caches, where the host target has them.
+    assertEquals(
+      "swapped link reads caches: $swappedLink",
+      cacheActions.isNotEmpty(),
+      arguments(swappedLink).any { it.startsWith(CACHE_DIRECTORY) },
+    )
     if (cacheActions.isNotEmpty()) {
       val consumerCache = cacheActions.single { "  Target: //:consumer\n" in it }
       val cachedLibraries = libraries(arguments(consumerCache))
@@ -329,5 +455,6 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
 
   companion object {
     private const val SETTINGS = "--@rules_kotlin//kotlin/settings"
+    private const val CACHE_DIRECTORY = "-Xcache-directory="
   }
 }

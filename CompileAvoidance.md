@@ -185,6 +185,7 @@ pins.
   kotlinx.serialization was tried. The tag `kt_native_header_klib_incompatible` covers a library
   whose plugins do not work with it.
 * **Static caches.** They are for the konan targets whose Kotlin/Native distribution has the caches
-  of its libraries, and for links without `-opt`, and they make the outputs larger: see
-  [Static caches](docs/kmp.md#static-caches). The tag `kt_native_static_cache_incompatible` turns
-  the cache off for one library, and for the libraries that depend on it.
+  of its libraries, and for links without `-opt` that fail on duplicate declarations, and they make
+  the outputs larger: see [Static caches](docs/kmp.md#static-caches). The tag
+  `kt_native_static_cache_incompatible` turns the cache off for one library, and for the libraries
+  that depend on it.

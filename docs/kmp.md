@@ -447,6 +447,13 @@ of the linking rule itself.
   nothing: the link compiles every klib.
 - **Optimized links.** The caches are debug code, like those of the distribution. A link with
   `-opt` in its `link_opts` reads no cache and compiles every klib.
+- **Duplicate declarations.** A cache has the code of its library, compiled against the klibs the
+  library depends on. A link that fails on [duplicate declarations](#duplicate-declarations), as
+  by default, finds each declaration in one klib, the one the caches were compiled against. A
+  link that tolerates them, with the build setting `experimental_native_duplicate_declarations`
+  at `warning` or a level other than `error` in its `link_opts`, can take a declaration from
+  another klib than a cache was compiled against, so it reads no cache and compiles every klib:
+  its output is the one of a build without caches.
 - **Options.** A cache is compiled with the options of the rules alone. An option in the
   `link_opts` of a binary, a test or a framework that changes the code konanc generates applies to
   the code the link compiles, not to the code of the caches.
@@ -461,9 +468,9 @@ of the linking rule itself.
   the bundle does not link, e.g. `libresolv`, and without the flag the link fails with undefined
   symbols (`_res_9_*`). With it, the linker drops the code that nothing refers to, in the whole
   bundle: that of the Swift and Objective-C deps of the test too. A library that links with
-  `-opt` does not add the flag, and neither does any library with the setting off. A system
-  library that a test does use is not found this way: it stays a dep or a `linkopts` of the
-  `ios_unit_test`, as without caches.
+  `-opt` or tolerates duplicate declarations reads no cache and does not add the flag, and
+  neither does any library with the setting off. A system library that a test does use is not
+  found this way: it stays a dep or a `linkopts` of the `ios_unit_test`, as without caches.
 - **Size.** The outputs grow. In `examples/native` on a macOS arm64 host, `hello.kexe` grows from
   0.7 MB to 1.4 MB, the executable of a test from 2.0 MB to 2.9 MB, and the static library of the
   framework `GreeterKit` from 1.0 MB to 22.9 MB.
@@ -479,8 +486,8 @@ of the linking rule itself.
 Two klibs can declare the same top-level signature. Kotlin/Native reports this as
 `IR_LINKER_WARNING`; the native rules make that warning an error on links by default, so konanc
 fails instead of choosing an implementation according to `-l` order. Do not rely on that order:
-reordering `deps` or enabling [static caches](#static-caches) can change which implementation a
-binary runs. This guard can expose existing links, including ones whose Maven dependencies overlap.
+reordering `deps` can change which implementation a binary runs. This guard can expose existing
+links, including ones whose Maven dependencies overlap.
 
 For first-party libraries, follow the one-version rule: remove the redundant dependency from the
 shared closure or restructure the targets so that the competing klibs do not meet in one link. For
@@ -519,6 +526,11 @@ bazel build --@rules_kotlin//kotlin/settings:experimental_native_duplicate_decla
 `warning` adds no warning-level option, leaving the link arguments as they were. A target can set
 `-Xwarning-level=IR_LINKER_WARNING:<level>` in `link_opts` to choose its own level; when it does,
 the rule does not add another option.
+
+A link whose level is not `error` reads no [static cache](#static-caches): it compiles every klib
+itself, so the implementation it picks is the one of a build without caches. With the setting at
+`warning` for a whole build, the caches speed up no link. A target whose `link_opts` set the level
+`error` reads them with either value of the setting.
 
 The guard runs at link time, where konanc sees the full klib closure; compilation of a klib against
 two klibs with the same declaration can still be silent. It applies to the top-level signatures

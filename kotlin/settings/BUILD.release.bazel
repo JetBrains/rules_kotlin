@@ -90,15 +90,18 @@ bool_flag(
 # A kt_native_library or kt_klib_import below a Kotlin/Native link also compiles into a static cache,
 # its native code, and the link reads the caches instead of compiling every klib again. Only a konan
 # target whose distribution has a cache of the standard library has them, and only a link without
-# -opt in its link_opts. The tag kt_native_static_cache_incompatible turns it off for one library,
-# and so for the libraries that depend on it.
+# -opt in its link_opts that fails on duplicate declarations (see
+# experimental_native_duplicate_declarations). The tag kt_native_static_cache_incompatible turns it
+# off for one library, and so for the libraries that depend on it.
 bool_flag(
     name = "experimental_native_static_caches",
     build_setting_default = False,
     visibility = ["//visibility:public"],
 )
 
-# Fail rather than pick an implementation when a link sees duplicate top-level declarations.
+# Fail rather than pick an implementation when a link sees duplicate top-level declarations. A link
+# whose level is not error, by this setting or by -Xwarning-level=IR_LINKER_WARNING:<level> in its
+# link_opts, reads no static cache: a cache may be compiled against the other implementation.
 string_flag(
     name = "experimental_native_duplicate_declarations",
     build_setting_default = "error",

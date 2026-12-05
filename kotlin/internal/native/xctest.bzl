@@ -225,12 +225,12 @@ kt_native_xctest_library = rule(
     object files that something refers to, and only the XCTest case whole; a native library that a klib refers to,
     e.g. an Objective-C or Swift SDK, is a dep of the test next to this library, `ios_unit_test(deps = [...])`, with
     `linkopts = ["-ObjC"]` when the Objective-C categories of a static library have to load. When the link of the
-    library reads static caches (the build setting `experimental_native_static_caches`, without `-opt` in
-    `link_opts`), the library adds `-Wl,-dead_strip` to the link of the test bundle, which then drops the code that
-    nothing refers to, that of the other deps of the test too: the cache of a platform library, e.g.
-    `platform.posix`, is one object file, whose unused declarations refer to system libraries the test bundle does
-    not link, and a system library that a test does use stays a dep or a `linkopts` of the test. XCTest sees the one
-    test case of a library, not the Kotlin tests, and the Kotlin test runner gets no options, e.g. no
+    library reads static caches (the build setting `experimental_native_static_caches`, for a link without `-opt`
+    that fails on duplicate declarations), the library adds `-Wl,-dead_strip` to the link of the test bundle, which
+    then drops the code that nothing refers to, that of the other deps of the test too: the cache of a platform
+    library, e.g. `platform.posix`, is one object file, whose unused declarations refer to system libraries the test
+    bundle does not link, and a system library that a test does use stays a dep or a `linkopts` of the test. XCTest
+    sees the one test case of a library, not the Kotlin tests, and the Kotlin test runner gets no options, e.g. no
     `--ktest_filter`: it runs every test. Kotlin/Native compiles for the iOS version `minVersion.ios` of its
     `konan.properties`; with a lower `minimum_os_version`, the test bundle links with the warning that an object file
     was built for a newer version. Kotlin/Native code is not instrumented: in a build of `bazel coverage`, the test

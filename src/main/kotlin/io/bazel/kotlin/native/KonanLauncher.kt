@@ -100,11 +100,12 @@ object KonanLauncher {
 
   const val DUPLICATE_DECLARATIONS_HINT =
     "konan_launcher: Duplicate top-level declarations can resolve differently " +
-      "with deps order and static caches. Drop a dep to enforce one version; " +
+      "with deps order. Drop a dep to enforce one version; " +
       "for Maven deps, use excluded_artifacts/substitutions in kmp_maven.install " +
       "or a second named install; for per-binary first-party variants, use a " +
       "label_flag. To keep the current warning behavior, set " +
-      "--@rules_kotlin//kotlin/settings:experimental_native_duplicate_declarations=warning. " +
+      "--@rules_kotlin//kotlin/settings:experimental_native_duplicate_declarations=warning " +
+      "(a link that tolerates duplicates reads no static cache). " +
       "See the Duplicate declarations section of docs/kmp.md."
 
   // The exceptions the tools throw for errors in their input, which they have reported already.

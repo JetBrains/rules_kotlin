@@ -9,7 +9,9 @@ its exports alone.
 With the build setting //kotlin/settings:experimental_native_static_caches, the link takes the code
 of the klibs of the deps from their static caches instead of compiling it (see cache.bzl). The
 caches are debug code, so a link with `-opt` in its link_opts does not use them, and neither does
-one for a konan target without caches.
+one for a konan target without caches. A cache has the code of its klib against the declarations of
+the klibs below it, so only a link that fails on duplicate top-level declarations uses them: one
+that tolerates duplicates can pick the declaration of another klib, and compiles every klib itself.
 
 Linking needs the link dependencies of the konan target (LLVM, libffi, the cross-toolchain), which
 the `com_github_jetbrains_kotlin_native_deps_<host>` repository of each exec host stages for the
@@ -19,7 +21,15 @@ targets also need the SDK of the local Xcode, which konanc finds with xcrun.
 
 load("//src/main/starlark/core/plugin:providers.bzl", "KtCompilerPluginInfo")
 load(":cache.bzl", "collect_caches", "kt_native_cache_aspect")
-load(":klib.bzl", "collect_compile_klib_deps", "collect_klib_deps", "kt_native_compile", "kt_native_link", "native_module_name")
+load(
+    ":klib.bzl",
+    "collect_compile_klib_deps",
+    "collect_klib_deps",
+    "duplicate_declarations_level",
+    "kt_native_compile",
+    "kt_native_link",
+    "native_module_name",
+)
 load(":providers.bzl", "KtKlibInfo")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
 load(":transition.bzl", "TRANSITION_ATTRS")
@@ -41,7 +51,8 @@ LINK_ATTRS = dict(TRANSITION_ATTRS, **{
         With static caches, the dSYM covers only code compiled by the link, not cached libraries. Kotlin/Native links
         treat duplicate top-level declarations as errors by default; use the build setting
         experimental_native_duplicate_declarations or set `-Xwarning-level=IR_LINKER_WARNING:<level>` here to change
-        that level.""",
+        that level. A link whose level is not `error` does not use static caches either: it compiles every klib
+        itself, as in a build without them.""",
     ),
     "module_name": attr.string(
         doc = """The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived
@@ -107,10 +118,16 @@ def link_reads_caches(ctx):
       ctx: the context of a rule with LINK_ATTRS, using the Kotlin/Native toolchain type.
 
     Returns:
-      True when the konan target has static caches (see the toolchain) and the link is not
-      optimized: the caches are debug code.
+      True when the konan target has static caches (see the toolchain), the link is not
+      optimized, as the caches are debug code, and it fails on duplicate top-level declarations
+      (see duplicate_declarations_level). Without a duplicate among its klibs, each declaration a
+      cache refers to is the one the link resolves; a link that tolerates a duplicate can resolve
+      it to another klib, with another layout, than the cache was compiled against.
     """
-    return ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE].static_caches != None and "-opt" not in ctx.attr.link_opts
+    tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
+    return (tc.static_caches != None and
+            "-opt" not in ctx.attr.link_opts and
+            duplicate_declarations_level(tc, ctx.attr.link_opts) == "error")
 
 def link_native(
         ctx,
