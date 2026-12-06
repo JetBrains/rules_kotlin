@@ -284,8 +284,16 @@ kt_native_test(
   `exports`: without them the analysis fails with what to add.
 - **Module names.** `module_name`, derived from the label by default, is the `unique_name` of the
   klib. No analysis check finds two klibs with one name among the deps of a target, e.g. two
-  imports of one library: konanc fails with `The same 'unique_name=<name>' found in more than one
-  library`, naming both files.
+  imports of one library or two versions of it: konanc fails with `The same 'unique_name=<name>'
+  found in more than one library`, naming both files, in the first compilation or link that gets
+  both. Give each link one klib of a name. The option that error names,
+  `-Xklib-duplicated-unique-name-strategy`, makes konanc accept them where it is set: in the `opts`
+  of each target that compiles against both klibs, and in the `link_opts` of the link. It chooses
+  no version. With `allow-first-with-warning` konanc keeps one of the klibs for every library of
+  the link and drops the others. Where it was tried, it kept the one that came first among the
+  `deps`, and konanc promises no order. With `allow-all` or `allow-all-with-warning` the link has
+  them all: see [duplicate declarations](#duplicate-declarations). A link with a strategy other
+  than `deny` in its `link_opts` reads no [static cache](#static-caches).
 
 ### Frameworks and the `framework_files` output group
 
@@ -454,6 +462,14 @@ of the linking rule itself.
   at `warning` or a level other than `error` in its `link_opts`, can take a declaration from
   another klib than a cache was compiled against, so it reads no cache and compiles every klib:
   its output is the one of a build without caches.
+- **Klibs of one name.** konanc finds the cache of a klib by the `unique_name` of the klib. A link
+  that fails on two klibs of one name, as by default, links the klib of each cache it reads. A
+  link that accepts them, with `-Xklib-duplicated-unique-name-strategy` and a strategy other than
+  `deny` in its `link_opts`, was seen to take the cache of the klib it dropped, and the caches of
+  the libraries above that klib are compiled against it. So it reads no cache and compiles every
+  klib: its output is the one of a build without caches. The cache of a library whose `opts` accept
+  two klibs of one name below it fails on them, as a cache is compiled without those options; it
+  compiles only for a link that reads caches, and that link fails on the two klibs itself.
 - **Options.** A cache is compiled with the options of the rules alone. An option in the
   `link_opts` of a binary, a test or a framework that changes the code konanc generates applies to
   the code the link compiles, not to the code of the caches.
@@ -468,9 +484,10 @@ of the linking rule itself.
   the bundle does not link, e.g. `libresolv`, and without the flag the link fails with undefined
   symbols (`_res_9_*`). With it, the linker drops the code that nothing refers to, in the whole
   bundle: that of the Swift and Objective-C deps of the test too. A library that links with
-  `-opt` or tolerates duplicate declarations reads no cache and does not add the flag, and
-  neither does any library with the setting off. A system library that a test does use is not
-  found this way: it stays a dep or a `linkopts` of the `ios_unit_test`, as without caches.
+  `-opt`, tolerates duplicate declarations or accepts klibs of one `unique_name` reads no cache
+  and does not add the flag, and neither does any library with the setting off. A system library
+  that a test does use is not found this way: it stays a dep or a `linkopts` of the
+  `ios_unit_test`, as without caches.
 - **Size.** The outputs grow. In `examples/native` on a macOS arm64 host, `hello.kexe` grows from
   0.7 MB to 1.4 MB, the executable of a test from 2.0 MB to 2.9 MB, and the static library of the
   framework `GreeterKit` from 1.0 MB to 22.9 MB.
@@ -538,6 +555,22 @@ Kotlin/Native reports, not to duplicate `unique_name` values alone. Kotlin/Nativ
 the pinned default, reports these duplicates; the guard was not tried with another release.
 Because the setting promotes `IR_LINKER_WARNING`, other diagnostics in that category can also make
 a link fail.
+
+Two versions of one library are two klibs of one `unique_name`, and konanc fails on those before it
+compares a declaration, with `The same 'unique_name=<name>' found in more than one library`, at
+either value of the setting. The remedy is the one above: one version in the closure of the link.
+The konanc option `-Xklib-duplicated-unique-name-strategy` (see
+[Options, data and inputs](#options-data-and-inputs)) does not choose one:
+
+- With `allow-first-with-warning`, the link keeps one klib and drops the other before the guard
+  runs, so it passes at the level `error`. Every library runs the klib that was kept, also the
+  ones compiled against the other, and a declaration that only the dropped klib has fails when the
+  program calls it, with `IrLinkageError`.
+- With `allow-all` or `allow-all-with-warning`, the link has both klibs, and fails on the guard for
+  each declaration both have. With the level `warning` it takes those from the klib that comes
+  first, and a declaration that one klib alone has from that klib: a mix of the two versions.
+
+Such a link reads no static cache.
 
 ## `kt_multiplatform_library`
 

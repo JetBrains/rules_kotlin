@@ -125,7 +125,8 @@ kt_jvm_test(
     ],
 )
 
-# Checks the duplicate declaration guard and per-binary dependency swap with the real compiler.
+# Checks the duplicate declaration guard, klibs of one unique_name and the per-binary dependency swap
+# with the real compiler.
 bazel_integration_test(
     name = "native_duplicate_declarations_test",
     timeout = "eternal",

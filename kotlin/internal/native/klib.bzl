@@ -32,6 +32,7 @@ _AUTO_CACHE_DIR = "%s.konan_cache"
 _TEMP_DIR = "%s.konan_tmp"
 _DEBUG_EXECROOT = "/__execroot__"
 _IR_LINKER_WARNING_LEVEL = "-Xwarning-level=IR_LINKER_WARNING:"
+_DUPLICATED_UNIQUE_NAME_STRATEGY = "-Xklib-duplicated-unique-name-strategy="
 
 _ENV = {
     # As the distribution's bin/run_konan sets it (the in-process compiler also sets it itself).
@@ -120,6 +121,23 @@ def duplicate_declarations_level(tc, opts):
         if opt.startswith(_IR_LINKER_WARNING_LEVEL):
             return opt[len(_IR_LINKER_WARNING_LEVEL):]
     return tc.duplicate_declarations
+
+def accepts_duplicate_unique_names(opts):
+    """Whether konanc accepts two klibs of one unique_name among its libraries with `opts`.
+
+    Args:
+      opts: the konanc options of a compilation or a link.
+
+    Returns:
+      True when `opts` set a strategy other than `deny`, the default, at which konanc fails. With
+      `allow-first-with-warning` it keeps one of the klibs, the first in -l order where it was
+      tried, and drops the others; with `allow-all` and `allow-all-with-warning` it keeps them
+      all. Any occurrence counts: which one of two konanc follows is not known here.
+    """
+    for opt in opts:
+        if opt.startswith(_DUPLICATED_UNIQUE_NAME_STRATEGY) and opt[len(_DUPLICATED_UNIQUE_NAME_STRATEGY):] != "deny":
+            return True
+    return False
 
 def _konanc_args(
         ctx,
@@ -395,8 +413,10 @@ def kt_native_link(
       caches: a depset of the static caches of klibs of `klib_deps` (see kt_native_cache), whose
         code the link takes from them, with that of the libraries of the distribution from the
         system cache of the toolchain, which must have static caches. It compiles the other klibs.
-        A cache is among them with those of the klibs its klib depends on. None links without
-        caches: it compiles every klib, as a link that tolerates duplicate declarations must (see
+        A cache is among them with those of the klibs its klib depends on. konanc finds the cache
+        of a klib by the unique_name of the klib, so `klib_deps` must have one klib of each name,
+        as konanc requires by default. None links without caches: it compiles every klib, as a
+        link that tolerates duplicate declarations or klibs of one unique_name must (see
         link_reads_caches of link.bzl).
       extra_args: the konanc options of the rule, e.g. -generate-test-runner.
       extra_outputs: the Files konanc writes next to `output`, e.g. the C header of a static library,

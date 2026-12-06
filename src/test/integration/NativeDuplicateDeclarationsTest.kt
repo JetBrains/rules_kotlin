@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 
@@ -17,6 +18,11 @@ import kotlin.io.path.writeText
  * layout of the `Base` it was compiled against, so a link that tolerates the duplicate and reads
  * that cache gives a binary that reads the field out of its object. Such a link must read no
  * cache: the binary prints what it prints in a build without caches.
+ *
+ * In the package `names`, two libraries have the module name `foo`, as two versions of one library
+ * have, and `lib1` and `lib2` are each compiled against one of them. konanc fails on the two klibs
+ * of one `unique_name` unless an option accepts them, and finds a static cache by that name: a
+ * link with the option must read no cache either, or it runs the other `foo` than without caches.
  */
 class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
   @Test
@@ -239,6 +245,7 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
       }
       """.trimIndent(),
     )
+    writeNamesPackage(workspace.resolve("names").createDirectories())
 
     fun bazel(
       command: String,
@@ -429,6 +436,177 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
         "backend_v1.klib" in cachedLibraries,
       )
     }
+
+    fun assertUniqueNameFailure(
+      context: String,
+      result: Result<ProcessResult>,
+    ) {
+      val log = failureOutput(result, context)
+      assertTrue("$context: unique_name error: $log", UNIQUE_NAME_ERROR in log)
+    }
+
+    // By default konanc fails on two klibs of one unique_name, with caches and without: in the
+    // compilation of the sources of the binary, and in a link whose compilation accepted them.
+    for (caches in listOf(emptyList(), listOf(cachesSetting))) {
+      val mode = if (caches.isEmpty()) "without static caches" else "with static caches"
+      for (target in listOf("//names:app", "//names:strict_link")) {
+        assertUniqueNameFailure(
+          "$target $mode",
+          bazel("build", *baseFlags.toTypedArray(), *caches.toTypedArray(), target),
+        )
+      }
+    }
+
+    // A link that accepts them keeps one foo, and a cache of the other has the same name. It
+    // reads no cache: with caches on, its binary is the one of the build without them, whichever
+    // library comes first, also when a library is above both klibs.
+    val oneFoo = setOf("lib1=1.0.0, lib2=1.0.0", "lib1=2.0.0, lib2=2.0.0")
+    for (target in listOf(
+      "//names:allow_first",
+      "//names:allow_first_lib2_first",
+      "//names:via_library",
+    )) {
+      val (withoutCaches, withCaches) =
+        listOf(emptyList(), listOf(cachesSetting)).map { caches ->
+          bazel("run", *baseFlags.toTypedArray(), *caches.toTypedArray(), target)
+            .getOrThrow()
+            .stdOut
+            .toString(UTF_8)
+            .trim()
+        }
+      assertTrue("$target links one foo: $withoutCaches", withoutCaches in oneFoo)
+      assertEquals("$target with static caches", withoutCaches, withCaches)
+      val link =
+        actions(
+          bazel(
+            "aquery",
+            *baseFlags.toTypedArray(),
+            cachesSetting,
+            "mnemonic(\"KotlinNativeLink\", $target)",
+          ).getOrThrow().stdOut.toString(UTF_8),
+        ).single()
+      assertEquals(
+        "$target reads no cache with static caches",
+        emptyList<String>(),
+        arguments(link).filter { it.startsWith(CACHE_DIRECTORY) },
+      )
+    }
+  }
+
+  /** Writes the package of the two klibs of the `unique_name` `foo` and the binaries above them. */
+  private fun writeNamesPackage(directory: Path) {
+    directory.resolve("BUILD.bazel").writeText(
+      """
+      load("@rules_kotlin//kotlin:native.bzl", "kt_native_binary", "kt_native_library")
+
+      ALLOW_FIRST = ["-Xklib-duplicated-unique-name-strategy=allow-first-with-warning"]
+
+      kt_native_library(
+          name = "foo_v1",
+          srcs = ["FooV1.kt"],
+          module_name = "foo",
+      )
+
+      kt_native_library(
+          name = "foo_v2",
+          srcs = ["FooV2.kt"],
+          module_name = "foo",
+      )
+
+      kt_native_library(
+          name = "lib1",
+          srcs = ["Lib1.kt"],
+          deps = [":foo_v1"],
+      )
+
+      kt_native_library(
+          name = "lib2",
+          srcs = ["Lib2.kt"],
+          deps = [":foo_v2"],
+      )
+
+      kt_native_binary(
+          name = "app",
+          srcs = ["Main.kt"],
+          deps = [":lib1", ":lib2"],
+      )
+
+      kt_native_binary(
+          name = "strict_link",
+          srcs = ["Main.kt"],
+          opts = ALLOW_FIRST,
+          deps = [":lib1", ":lib2"],
+      )
+
+      kt_native_binary(
+          name = "allow_first",
+          srcs = ["Main.kt"],
+          link_opts = ALLOW_FIRST,
+          opts = ALLOW_FIRST,
+          deps = [":lib1", ":lib2"],
+      )
+
+      kt_native_binary(
+          name = "allow_first_lib2_first",
+          srcs = ["Main.kt"],
+          link_opts = ALLOW_FIRST,
+          opts = ALLOW_FIRST,
+          deps = [":lib2", ":lib1"],
+      )
+
+      kt_native_library(
+          name = "shared",
+          srcs = ["Shared.kt"],
+          opts = ALLOW_FIRST,
+          deps = [":lib1", ":lib2"],
+      )
+
+      kt_native_binary(
+          name = "via_library",
+          srcs = ["SharedMain.kt"],
+          link_opts = ALLOW_FIRST,
+          opts = ALLOW_FIRST,
+          deps = [":shared"],
+      )
+      """.trimIndent(),
+    )
+    for (version in 1..2) {
+      directory.resolve("FooV$version.kt").writeText(
+        """
+        package foo
+
+        fun version() = "$version.0.0"
+        """.trimIndent(),
+      )
+      directory.resolve("Lib$version.kt").writeText(
+        """
+        package lib$version
+
+        fun lib${version}Foo() = foo.version()
+        """.trimIndent(),
+      )
+    }
+    directory.resolve("Shared.kt").writeText(
+      """
+      package shared
+
+      fun report() = "lib1=${'$'}{lib1.lib1Foo()}, lib2=${'$'}{lib2.lib2Foo()}"
+      """.trimIndent(),
+    )
+    directory.resolve("Main.kt").writeText(
+      """
+      fun main() {
+          println("lib1=${'$'}{lib1.lib1Foo()}, lib2=${'$'}{lib2.lib2Foo()}")
+      }
+      """.trimIndent(),
+    )
+    directory.resolve("SharedMain.kt").writeText(
+      """
+      fun main() {
+          println(shared.report())
+      }
+      """.trimIndent(),
+    )
   }
 
   private fun actions(aquery: String): List<String> =
@@ -456,5 +634,7 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
   companion object {
     private const val SETTINGS = "--@rules_kotlin//kotlin/settings"
     private const val CACHE_DIRECTORY = "-Xcache-directory="
+    private const val UNIQUE_NAME_ERROR =
+      "The same 'unique_name=foo' found in more than one library"
   }
 }

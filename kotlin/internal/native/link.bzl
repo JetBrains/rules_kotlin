@@ -12,6 +12,8 @@ caches are debug code, so a link with `-opt` in its link_opts does not use them,
 one for a konan target without caches. A cache has the code of its klib against the declarations of
 the klibs below it, so only a link that fails on duplicate top-level declarations uses them: one
 that tolerates duplicates can pick the declaration of another klib, and compiles every klib itself.
+So does a link whose link_opts accept two klibs of one unique_name: konanc finds a cache by the
+unique_name of its klib, and was seen to take the cache of the klib it dropped.
 
 Linking needs the link dependencies of the konan target (LLVM, libffi, the cross-toolchain), which
 the `com_github_jetbrains_kotlin_native_deps_<host>` repository of each exec host stages for the
@@ -23,6 +25,7 @@ load("//src/main/starlark/core/plugin:providers.bzl", "KtCompilerPluginInfo")
 load(":cache.bzl", "collect_caches", "kt_native_cache_aspect")
 load(
     ":klib.bzl",
+    "accepts_duplicate_unique_names",
     "collect_compile_klib_deps",
     "collect_klib_deps",
     "duplicate_declarations_level",
@@ -52,7 +55,11 @@ LINK_ATTRS = dict(TRANSITION_ATTRS, **{
         treat duplicate top-level declarations as errors by default; use the build setting
         experimental_native_duplicate_declarations or set `-Xwarning-level=IR_LINKER_WARNING:<level>` here to change
         that level. A link whose level is not `error` does not use static caches either: it compiles every klib
-        itself, as in a build without them.""",
+        itself, as in a build without them. So does a link with `-Xklib-duplicated-unique-name-strategy=<strategy>`
+        here and a strategy other than `deny`, with which konanc accepts two klibs of one `unique_name`, e.g. two
+        versions of a library, instead of failing. That option chooses no version: with `allow-first-with-warning`
+        the link keeps one of the klibs for all its libraries, by an order konanc does not promise, and with
+        `allow-all` or `allow-all-with-warning` it links them all.""",
     ),
     "module_name": attr.string(
         doc = """The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived
@@ -120,14 +127,19 @@ def link_reads_caches(ctx):
     Returns:
       True when the konan target has static caches (see the toolchain), the link is not
       optimized, as the caches are debug code, and it fails on duplicate top-level declarations
-      (see duplicate_declarations_level). Without a duplicate among its klibs, each declaration a
+      (see duplicate_declarations_level) and on two klibs of one unique_name (see
+      accepts_duplicate_unique_names). Without a duplicate among its klibs, each declaration a
       cache refers to is the one the link resolves; a link that tolerates a duplicate can resolve
-      it to another klib, with another layout, than the cache was compiled against.
+      it to another klib, with another layout, than the cache was compiled against. With one klib
+      of each unique_name, the cache konanc finds by that name is the one of the klib it links; a
+      link that accepts two was seen to take the cache of the klib it dropped, and the caches of
+      the libraries above that klib are compiled against it.
     """
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
     return (tc.static_caches != None and
             "-opt" not in ctx.attr.link_opts and
-            duplicate_declarations_level(tc, ctx.attr.link_opts) == "error")
+            duplicate_declarations_level(tc, ctx.attr.link_opts) == "error" and
+            not accepts_duplicate_unique_names(ctx.attr.link_opts))
 
 def link_native(
         ctx,

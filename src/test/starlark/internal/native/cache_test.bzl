@@ -44,6 +44,9 @@ _CACHE_DIRECTORY = "-Xcache-directory="
 # The konanc option with the level at which a link reports duplicate top-level declarations.
 _DUPLICATE_DECLARATIONS_LEVEL = "-Xwarning-level=IR_LINKER_WARNING:"
 
+# The konanc option with what a link does with two klibs of one unique_name: only with deny does it fail.
+_DUPLICATED_UNIQUE_NAME_STRATEGY = "-Xklib-duplicated-unique-name-strategy="
+
 # The flag with which the linker of a test bundle drops the code nothing refers to.
 _DEAD_STRIP = "-Wl,-dead_strip"
 
@@ -387,6 +390,13 @@ def native_cache_test_suite(name):
         link_opts = ["-opt"],
         tags = ["manual"],
     )
+    kt_native_xctest_library(
+        name = "cache_mid_xctests_allow_first_names",
+        srcs = ["testdata/greeter.kt"],
+        associates = [":cache_mid"],
+        link_opts = [_DUPLICATED_UNIQUE_NAME_STRATEGY + "allow-first-with-warning"],
+        tags = ["manual"],
+    )
 
     # Binaries whose links differ in the caches they can read.
     kt_native_binary(
@@ -412,6 +422,21 @@ def native_cache_test_suite(name):
         name = "cache_hello_duplicate_errors",
         srcs = ["testdata/main.kt"],
         link_opts = [_DUPLICATE_DECLARATIONS_LEVEL + "error"],
+        tags = ["manual"],
+        deps = [":cache_mid"],
+    )
+    for strategy in ["allow-all-with-warning", "allow-first-with-warning", "deny"]:
+        kt_native_binary(
+            name = "cache_hello_%s_names" % strategy.replace("-", "_"),
+            srcs = ["testdata/main.kt"],
+            link_opts = [_DUPLICATED_UNIQUE_NAME_STRATEGY + strategy],
+            tags = ["manual"],
+            deps = [":cache_mid"],
+        )
+    kt_native_binary(
+        name = "cache_hello_allow_first_names_opts",
+        srcs = ["testdata/main.kt"],
+        opts = [_DUPLICATED_UNIQUE_NAME_STRATEGY + "allow-first-with-warning"],
         tags = ["manual"],
         deps = [":cache_mid"],
     )
@@ -466,8 +491,9 @@ def native_cache_test_suite(name):
     )
 
     # The test bundle of a library whose link reads caches strips dead code, also when the link
-    # reads the system cache alone. With -opt, with duplicate declarations as warnings, and without
-    # the build setting, it links as it does in a build without caches.
+    # reads the system cache alone. With -opt, with duplicate declarations as warnings, with klibs
+    # of one unique_name accepted, and without the build setting, it links as it does in a build
+    # without caches.
     cached_xctest_dead_strip_test(
         name = "cache_xctest_dead_strip_test",
         target_under_test = ":cache_mid_xctests",
@@ -488,6 +514,11 @@ def native_cache_test_suite(name):
     xctest_dead_strip_with_duplicate_warnings_test(
         name = "cache_xctest_duplicate_warnings_dead_strip_test",
         target_under_test = ":cache_mid_xctests",
+        target_compatible_with = not_on_windows(),
+    )
+    cached_xctest_dead_strip_test(
+        name = "cache_xctest_allow_first_names_dead_strip_test",
+        target_under_test = ":cache_mid_xctests_allow_first_names",
         target_compatible_with = not_on_windows(),
     )
     uncached_xctest_dead_strip_test(
@@ -562,6 +593,39 @@ def native_cache_test_suite(name):
     cached_link_with_duplicate_warnings_test(
         name = "cache_duplicate_errors_link_opts_link_test",
         target_under_test = ":cache_hello_duplicate_errors",
+        caches = mid_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+
+    # A link whose link_opts accept two klibs of one unique_name reads no cache either: konanc
+    # finds a cache by the unique_name of its klib, so the cache it reads can be that of a klib it
+    # dropped. The strategy deny, the default, fails such a link, and the opts of the compilation
+    # of the srcs do not reach the link: both read the caches.
+    uncached_link_with_static_caches_test(
+        name = "cache_allow_first_names_link_test",
+        target_under_test = ":cache_hello_allow_first_with_warning_names",
+        klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+    uncached_link_with_static_caches_test(
+        name = "cache_allow_all_names_link_test",
+        target_under_test = ":cache_hello_allow_all_with_warning_names",
+        klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+    cached_link_linux_arm64_test(
+        name = "cache_deny_names_link_test",
+        target_under_test = ":cache_hello_deny_names",
+        caches = mid_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+    cached_link_linux_arm64_test(
+        name = "cache_allow_first_names_opts_link_test",
+        target_under_test = ":cache_hello_allow_first_names_opts",
         caches = mid_caches,
         klibs = mid_klibs,
         konan_target = "linux_arm64",
@@ -649,7 +713,11 @@ def native_cache_test_suite(name):
     native.test_suite(
         name = name,
         tests = [
+            ":cache_allow_all_names_link_test",
+            ":cache_allow_first_names_link_test",
+            ":cache_allow_first_names_opts_link_test",
             ":cache_binary_link_test",
+            ":cache_deny_names_link_test",
             ":cache_duplicate_errors_link_opts_link_test",
             ":cache_duplicate_warnings_link_opts_link_test",
             ":cache_duplicate_warnings_link_test",
@@ -674,6 +742,7 @@ def native_cache_test_suite(name):
             ":cache_test_link_test",
             ":cache_unstaged_link_fails_test",
             ":cache_without_system_cache_link_test",
+            ":cache_xctest_allow_first_names_dead_strip_test",
             ":cache_xctest_dead_strip_test",
             ":cache_xctest_duplicate_warnings_dead_strip_test",
             ":cache_xctest_link_test",
