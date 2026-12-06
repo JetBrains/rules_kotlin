@@ -1,6 +1,6 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `50d37764` (2026-12-05). It covers 58 commits, from `09145518` to `50d37764`, on top of upstream master `239007ef`
+Snapshot: `1e3ebc85` (2026-12-06). It covers 60 commits, from `09145518` to `1e3ebc85`, on top of upstream master `239007ef`
 ("Add Kover code coverage support (#1831)"). Together they touch 329 files: 277 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
@@ -264,8 +264,9 @@ upgrade script.
     - `klib.bzl`: `kt_native_cache` (`-produce static_cache`, `-g`, `-Xadd-cache`, `-Xcache-directory` of the output,
       the system cache and the ABI trees of the deps, `-l` of their compile klibs, and
       `-Xpartial-linkage-loglevel=error` for a `kt_native_library` only), and `caches` of `kt_native_link`.
-      `link_native` passes none with `-opt` in `link_opts`, and since `50d37764` none for a link that tolerates
-      duplicate declarations.
+      `link_native` passes none with `-opt` in `link_opts`, since `50d37764` none for a link that tolerates
+      duplicate declarations, and since `1e3ebc85` none for a link whose `link_opts` accept two klibs of one
+      `unique_name`.
     - `KonanLauncher` takes `--cache-output`, `--cache-abi-output` and `--cache-host`; `StaticCache.kt` gives the
       archive members the mode 644, rewrites `host=` of `metadata.properties` and writes the ABI tree
       (`<name>.kncache_abi`: `ir/`, `bin/bitcode_deps`, and empty files for the rest of `bin/`).
@@ -281,7 +282,8 @@ upgrade script.
       does not link. `//shared:shared_test_ios` of `examples/kmp_app` had 196 undefined symbols, from the caches of
       `platform.posix` (`_res_9_*`) and `platform.darwin` (`_BZ2_*`, `_dns_*`, `_at_*`, `_compression_*`).
     - `link.bzl`: `link_reads_caches(ctx)`, true when the toolchain has `static_caches` and `link_opts` has no `-opt`
-      (and, since `50d37764`, the link fails on duplicate declarations); `link_native` calls it. `xctest.bzl`: the
+      (and, since `50d37764`, the link fails on duplicate declarations, and since `1e3ebc85` accepts no two klibs
+      of one `unique_name` in `link_opts`); `link_native` calls it. `xctest.bzl`: the
       library adds `_CACHED_LINK_FLAGS`, `-Wl,-dead_strip`, to the `user_link_flags` of its `CcInfo` under the same
       condition. With the setting off, the flags are as before.
     - `cache_test.bzl`: the flag with the caches of the deps and with the system cache alone, none with `-opt` and none
@@ -414,6 +416,25 @@ upgrade script.
     - The commit is unsigned and has no co-author trailer: the signer of the user did not answer and then failed, the
       user chose an unsigned commit, and the `commit-msg` hook of the user strips the trailer.
 
+59. `311987ab` Record the links without static caches for tolerated duplicate declarations in the branch map
+    - This map up to `50d37764`.
+60. `1e3ebc85` Read no static cache in a Kotlin/Native link that accepts two klibs of one unique_name
+    - Revises the cache condition of `50d37764`. With static caches on, a link whose `link_opts` set
+      `-Xklib-duplicated-unique-name-strategy=` to a value other than `deny` read the caches of its klibs. konanc
+      keeps one klib of a name (the first in `-l` order with `allow-first-with-warning`) or all of them
+      (`allow-all-with-warning`), and finds a cache by the `unique_name`, so a cache of a library compiled against a
+      dropped klib could be linked, and the binary would take another version's code. Such a link now reads no cache,
+      the system cache included, and compiles every klib.
+    - `link.bzl`: `link_reads_caches` is also false for it; `klib.bzl`: `accepts_duplicate_unique_names(opts)`, where
+      any occurrence of a value other than `deny` counts. The `-Wl,-dead_strip` of `xctest.bzl` follows. No aspect
+      change: a library above both klibs, with the option in its `opts`, has a cache action that never runs, since the
+      link above it reads no cache. `cache_test.bzl` and `NativeDuplicateDeclarationsTest.kt` (package `names`, two
+      libraries with `module_name = "foo"`): `//names:app` and `//names:strict_link` fail with caches on and off,
+      `allow_first`, `allow_first_lib2_first` and `via_library` print the same with and without caches.
+    - `docs/kmp.md`, the docstrings of `link_opts` and `kt_native_xctest_library`, `docs/kotlin.md` (regenerated), the
+      comments of the two settings, and the duplicate-declarations line of `CHANGELOG.md`.
+    - The commit is unsigned and has no co-author trailer: the `commit-msg` hook of the user strips the trailer.
+
 ## Current public surface
 
 - `//kotlin:native.bzl`: `kt_native_library`, `kt_native_binary`, `kt_native_test`, `kt_native_xctest_library`,
@@ -471,11 +492,13 @@ upgrade script.
     has the runtime, also with the setting off.
   - `experimental_native_static_caches` (off): the libraries below a Kotlin/Native link compile into static caches,
     which the link reads, for a konan target whose distribution has a system cache and a link without `-opt` that
-    fails on duplicate declarations. A `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
+    fails on duplicate declarations and accepts no two klibs of one `unique_name` in `link_opts`. A
+    `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
     the link of its test bundle.
   - `experimental_native_duplicate_declarations` (`error` by default, or `warning`): Kotlin/Native links promote
     duplicate declaration reports to errors unless a target sets its own `IR_LINKER_WARNING` level in `link_opts`.
-    A link whose level is not `error` reads no static cache and compiles every klib.
+    A link whose level is not `error`, or whose `link_opts` accept two klibs of one `unique_name`, reads no static
+    cache and compiles every klib.
 - Tags: `kt_native_header_klib_incompatible`, `kt_native_static_cache_incompatible`, and the existing
   `kt_abi_plugin_incompatible`.
 - Exec hosts are `linux-x86_64` and `macos-aarch64`. Konan targets: `linux_x64` and `linux_arm64` on both hosts;
@@ -672,7 +695,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - An aspect registers the cache actions, not the library rules: a `kt_klib_import` has no toolchain, and the aspect
     resolves the Kotlin/Native one as optional.
   - A link passes one `-Xcache-directory` per cache tree, not `-Xcached-library=<klib>,<cache>`, which needs the
-    `unique_name` of the klib of a `kt_klib_import`.
+    `unique_name` of the klib of a `kt_klib_import`. A pair is not used for a link that accepts two klibs of one
+    `unique_name` either (`1e3ebc85`): it refuses the cache of the dropped klib, but not the caches of the libraries
+    compiled against it.
   - The cache action of a library reads its own full klib, the compile klibs of its deps and the ABI trees of their
     caches, never the code of another cache. `KtKlibInfo` is as it was.
   - Caches are debug code (`-g`), the flavour of the system cache, so a link with `-opt` reads none. A konan target
@@ -747,6 +772,18 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - Every level but `error` is tolerant, and only `-Xwarning-level=IR_LINKER_WARNING:<level>` of `link_opts` sets
     one: `-nowarn` leaves a link strict, and it fails on a duplicate.
   - Cache actions keep their level, as in `77f6d27e`.
+- Static caches of a link that accepts two klibs of one `unique_name` (`1e3ebc85`):
+  - Decided at analysis in `link_reads_caches`, next to the level of `50d37764`, not in the toolchain.
+  - No `-Xcached-library=<klib>,<cache>` pairing: konanc refuses the cache of the dropped klib, but the caches of the
+    libraries compiled against it (`lib2` against `foo` 2.0.0 while the link keeps `foo` 1.0.0) stay wrong. Once a
+    tolerant link reads no cache, each cached link has one klib per `unique_name`, and the directory-name match is
+    unambiguous.
+  - No aspect opt-out in `kt_native_cache_aspect` for a library whose `opts` set the strategy: no link above it reads its
+    cache when that link is tolerant, so its cache action never runs. `//names:via_library` with caches on proves it;
+    the opt-out is the fallback if such a link ever reads the cache.
+  - Any value other than `deny` counts: konanc does not say which of two occurrences it follows, and
+    `allow-all-with-warning` links every klib of a name.
+  - A default link and a `deny` link keep their caches.
 - Kotlin/Native releases (`a16db5c5`):
   - `experimental_native_build_tools_api=false` and the konanc klib compilation it selects stay: a tested opt-out of
     the in-process compilation (`NativeCompilationModesTest`), not version compatibility. A release needs the runtime
@@ -881,6 +918,13 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     not updated.
   - `50d37764` is unsigned, and so is the commit that records it in this map: the signer of the user did not answer
     and then failed, and the user chose unsigned commits.
+- Static caches of a link that accepts two klibs of one `unique_name` (`1e3ebc85`):
+  - A tolerant link keeps no cache, also a matching one, and the cache action of a library whose `opts` set the strategy
+    stays registered (no aspect opt-out).
+  - The klib that `allow-first-with-warning` keeps is the first in `-l` order: the commit relies on the order that the
+    experiment showed, and konanc does not document it. `allow-all-with-warning` links both versions (finding 7).
+  - Verified on macOS arm64 with the pinned compiler, against the lease; no Linux host.
+  - The commit is unsigned and has no co-author trailer, like `50d37764`.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
