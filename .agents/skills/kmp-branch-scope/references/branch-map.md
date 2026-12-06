@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `c8e8cb6e` (2026-12-06). It covers 62 commits, from `09145518` to `c8e8cb6e`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 329 files: 277 added and 52 upstream files modified/deleted/renamed.
+Snapshot: `f5cb634a` (2026-12-06). It covers 64 commits, from `09145518` to `f5cb634a`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 332 files: 280 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -266,7 +266,8 @@ upgrade script.
       `-Xpartial-linkage-loglevel=error` for a `kt_native_library` only), and `caches` of `kt_native_link`.
       `link_native` passes none with `-opt` in `link_opts`, since `50d37764` none for a link that tolerates
       duplicate declarations, and since `1e3ebc85` none for a link whose `link_opts` accept two klibs of one
-      `unique_name`.
+      `unique_name`. Since `f5cb634a` a link with `-opt` gets the caches of optimized code where the toolchain has
+      them.
     - `KonanLauncher` takes `--cache-output`, `--cache-abi-output` and `--cache-host`; `StaticCache.kt` gives the
       archive members the mode 644, rewrites `host=` of `metadata.properties` and writes the ABI tree
       (`<name>.kncache_abi`: `ir/`, `bin/bitcode_deps`, and empty files for the rest of `bin/`).
@@ -459,6 +460,34 @@ upgrade script.
       limitations), the doc of `substitutions` in `kmp_maven.bzl`, and the duplicate-declarations line of
       `CHANGELOG.md`. `docs/kotlin.md` does not document the extension.
     - The commit is unsigned and has no co-author trailer, like `1e3ebc85`.
+63. `96d94211` Record the hint for two klibs of one unique_name and the Maven version texts in the branch map
+    - This map up to `c8e8cb6e`.
+64. `f5cb634a` Let a Kotlin/Native link with -opt read static caches of optimized code, behind a build setting
+    - Revises `73246a89`, where a link with `-opt` read no cache, and the condition of `link_reads_caches` that
+      `50d37764` and `1e3ebc85` extended. `//kotlin/settings:experimental_native_optimized_static_caches` (off, with
+      its twin in `BUILD.release.bazel`), effective with `experimental_native_static_caches` only: a link with `-opt`
+      in `link_opts` reads static caches of optimized code, and does not optimize across the libraries it takes from
+      them.
+    - `native_compiler.bzl`: `optimized_system_cache_<target>`, a filegroup over
+      `klib/cache/<target>-optSTATIC-system` with `allow_empty`. `targets.bzl`: `konan_system_cache(target, optimized)`.
+      `toolchains.bzl`: the mandatory `optimized_system_cache` attribute, and `static_caches.optimized` (`dir`,
+      `files`), None unless both settings are on and the files exist.
+    - `cache.bzl`: the aspect registers a second `KotlinNativeStaticCache` action per library with a cache, for
+      `<name>.kncache_opt` and `<name>.kncache_opt_abi`, on the caches of optimized code of its deps.
+      `KtNativeCacheInfo` gains `optimized_caches`, `optimized_abi_caches` and `optimized_cached`;
+      `collect_caches(deps, optimized)`. The trees are inputs of the links with `-opt` alone.
+    - `klib.bzl`: `optimizes(opts)`; `kt_native_cache(optimized = True)` passes `-opt` and
+      `-Xbinary=enableReleaseBinaryCache=true` instead of `-g`, with the system cache of optimized code;
+      `kt_native_link` passes that system cache and the binary option for a link with `-opt` and caches. `link.bzl`:
+      `link_reads_caches` accepts `-opt` when `static_caches.optimized` exists; a link that tolerates duplicate
+      declarations or accepts two klibs of one `unique_name` still reads none. `xctest.bzl` follows through
+      `link_reads_caches` (docstring only).
+    - `cache_test.bzl`, `toolchain_test.bzl`, `native_repositories_test.bzl`, the fake toolchains of `common.bzl` with
+      `*-optSTATIC-system` testdata, and `NativeCompilationModesTest.kt` (a mode with both settings, `//:hello_opt`).
+    - `examples/native`: `hello_release` and `hello_release_e2e_test`; `repro_check.sh` builds a third time, with both
+      settings, and compares `.kncache_opt` and `.kncache_opt_abi`. "Optimized static caches" in `docs/kmp.md`, the
+      docs of `link_opts` and `kt_native_xctest_library`, `docs/kotlin.md`, the CHANGELOG line.
+    - The commit is unsigned and has no co-author trailer, like `c8e8cb6e`.
 
 ## Current public surface
 
@@ -520,6 +549,10 @@ upgrade script.
     fails on duplicate declarations and accepts no two klibs of one `unique_name` in `link_opts`. A
     `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
     the link of its test bundle.
+  - `experimental_native_optimized_static_caches` (off): with `experimental_native_static_caches`, the libraries
+    with a static cache also compile into one of optimized code, below a link with `-opt` only, and such a link
+    reads those, for a konan target whose distribution has a system cache of optimized code. The link does not
+    optimize across the libraries it takes from caches. Alone it does nothing.
   - `experimental_native_duplicate_declarations` (`error` by default, or `warning`): Kotlin/Native links promote
     duplicate declaration reports to errors unless a target sets its own `IR_LINKER_WARNING` level in `link_opts`.
     A link whose level is not `error`, or whose `link_opts` accept two klibs of one `unique_name`, reads no static
@@ -726,8 +759,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     compiled against it.
   - The cache action of a library reads its own full klib, the compile klibs of its deps and the ABI trees of their
     caches, never the code of another cache. `KtKlibInfo` is as it was.
-  - Caches are debug code (`-g`), the flavour of the system cache, so a link with `-opt` reads none. A konan target
-    without a system cache, or without staged link dependencies, keeps its link without an error.
+  - Caches are debug code (`-g`), the flavour of the system cache, so a link with `-opt` reads none of them: since
+    `f5cb634a` it reads caches of optimized code, of their own setting (see the group of `f5cb634a` below). A konan
+    target without a system cache, or without staged link dependencies, keeps its link without an error.
   - `-Xpartial-linkage-loglevel=error` for the cache of a `kt_native_library`, and the default for a `kt_klib_import`.
   - The private klib of a linking rule has no cache: the link compiles it.
   - No patched compiler in rules_kotlin for the speed of cache actions.
@@ -829,6 +863,26 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     printed once per action.
   - No Starlark check of a substitution of a library by a version of itself: the resolver rejects it with a message
     that names the reason. No text says that `substitutions` selects or forces a version.
+- Static caches of optimized code (`f5cb634a`):
+  - A setting of their own, off by default, not caches for every link with `-opt` once static caches are on: a link
+    with `-opt` that reads caches gives up the optimization of the program as a whole across the cached libraries.
+    Kotlin/Native keeps them off by default for the same reason (`enableReleaseBinaryCache`). In `examples/native`,
+    `hello_release.kexe` grows from 556160 to 839376 bytes and its link drops from 7.1 s to 1.9 s.
+  - Two outputs per library, `<name>.kncache` and `<name>.kncache_opt`, not one cache whose kind follows a
+    configuration: konanc does not tell the kinds apart in a cache directory (a link with `-opt` over debug caches
+    fails in `ld`, `Undefined symbols: _Konan_debugOperationsList`), and a build has links of both kinds over the
+    same libraries. The rules hand each link its kind; the action of the other kind does not run for it.
+  - `-Xbinary=enableReleaseBinaryCache=true` goes to the cache actions of optimized code and to the links that read
+    them, before `link_opts`. Without it konanc fails the cache action (`... is going to be cached, but its
+    dependency isn't: .../klib/common/stdlib`), and the link compiles every klib with the warning `Cached libraries
+    will not be used with global optimizations`.
+  - The `optimized_system_cache` attribute of the toolchain is mandatory, like `system_cache`:
+    `define_kt_native_toolchain` is called by the toolchains of the rules and the fakes of the tests alone.
+  - With the setting off nothing changes: `aquery` of a workspace with a binary, a test, a framework and an XCTest
+    library, each with and without `-opt`, gave identical Kotlin/Native actions (param files included) against
+    `f5cb634a` and `96d94211`, with no setting and with `experimental_native_static_caches`.
+  - `link_opts = ["-opt", "-g"]` is no case of its own, with a dSYM over caches without debug code: konanc fails on
+    it (`Unsupported combination of flags: -opt and -g. Please pick one.`), with and without caches.
 - Kotlin/Native releases (`a16db5c5`):
   - `experimental_native_build_tools_api=false` and the konanc klib compilation it selects stay: a tested opt-out of
     the in-process compilation (`NativeCompilationModesTest`), not version compatibility. A release needs the runtime
@@ -908,8 +962,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - It ran on a macOS arm64 host only, whose distribution has a system cache for `macos_arm64`, `ios_arm64` and
     `ios_simulator_arm64` and none for the Linux targets. Whether the distribution of a Linux host has one is not
     known: the integration tests accept both. The setting was on with Bazel 9.3.2 only.
-  - No caches for `-opt` links (the distribution also has `<target>-optSTATIC-system`). An option in `link_opts` that
-    changes the code konanc generates does not reach the caches, and is not checked against them.
+  - No caches for `-opt` links by default: since `f5cb634a` behind `experimental_native_optimized_static_caches`. An
+    option in `link_opts` that changes the code konanc generates does not reach the caches, and is not checked
+    against them.
   - The outputs grow (`docs/kmp.md` has the sizes of `examples/native`).
   - With header klibs off, the caches above an edited library all compile again. With them on, they also do when the
     ABI tree of its cache changes: a body that starts to use a declaration of another file of a dependency.
@@ -983,6 +1038,24 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     fails then.
   - Verified on macOS arm64 with the pinned compiler, against the lease; no Linux host.
   - The commit is unsigned and has no co-author trailer, like `1e3ebc85`.
+- Static caches of optimized code (`f5cb634a`):
+  - The speed of the programs was not measured, only link time and size. The docs tell a user to leave the setting
+    off for the binaries they ship.
+  - It ran on a macOS arm64 host only, with Bazel 9.3.2 for the setting (`//examples:native` passes on Bazel 7, 8 and
+    9 with it off). The distribution has `-optSTATIC-system` for `macos_arm64`, `ios_arm64` and
+    `ios_simulator_arm64`, with the entries of their `-gSTATIC-system` (181, 183, 183); only `macos_arm64` links ran
+    with the real compiler. A Linux host was not tried.
+  - In the experiment (`../kn-library-versions-experiment`), `//app:native_bar_opt` and `//app:native_bar_foo2_opt`
+    (Maven klibs, `bar` compiled against `foo` 1.0.0) print the same with no setting, with static caches and with
+    both settings; with both, the link takes 1.9 s instead of 7.0 s after two cache actions of 1.4 to 1.9 s, and the
+    binary grows from 557072 to 840976 bytes.
+  - The binary option is an experimental one of the pinned konanc 2.5.20-dev-7220. If a release drops it or changes
+    the layout of the caches, `NativeCompilationModesTest` fails in its mode with both settings.
+  - The cache action of optimized code passes neither `-g` nor `-Xadd-light-debug`, which a link without a dSYM
+    disables. What debug information konanc leaves in such a cache was not inspected; `repro_check.sh` finds the
+    caches and `hello_release.kexe` byte-identical across checkout paths.
+  - `native_compilation_modes_test` takes about 13 minutes with the added mode (about 6 before).
+  - The commit is unsigned and has no co-author trailer, like `c8e8cb6e`.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
@@ -1000,8 +1073,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   cache. Without it, a hollow Bazel 9 contents-cache entry can make the nested `info` fail loading
   `@@platforms//host:constraints.bzl`.
   Inside an example, `bazel test //...` runs with the network off and path mapping on.
-- Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths, by default and with
-  static caches on) and `examples/native/e2e_linux_docker.sh`.
+- Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths, by default, with
+  static caches on, and with those of optimized code on as well; about 4 minutes) and
+  `examples/native/e2e_linux_docker.sh`.
 - After a change of `kmp_maven` or of the installs of `examples/kmp` and `examples/kmp_app`: in each example,
   `bazel mod deps --lockfile_mode=update`, then `bazel --output_base=<scratch> mod deps --lockfile_mode=error` with
   an empty `XDG_CACHE_HOME`, which must pass without creating `rules_kotlin/bazel-kmp-resolver` there.
