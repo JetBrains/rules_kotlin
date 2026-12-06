@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `f5cb634a` (2026-12-06). It covers 64 commits, from `09145518` to `f5cb634a`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 332 files: 280 added and 52 upstream files modified/deleted/renamed.
+Snapshot: `382034d7` (2026-12-06). It covers 66 commits, from `09145518` to `382034d7`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 333 files: 281 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -488,6 +488,32 @@ upgrade script.
       settings, and compares `.kncache_opt` and `.kncache_opt_abi`. "Optimized static caches" in `docs/kmp.md`, the
       docs of `link_opts` and `kt_native_xctest_library`, `docs/kotlin.md`, the CHANGELOG line.
     - The commit is unsigned and has no co-author trailer, like `c8e8cb6e`.
+65. `023a8cc5` Record the static caches of optimized code for links with -opt in the branch map
+    - This map up to `f5cb634a`.
+66. `382034d7` Run Kotlin/Native klib compilations and static cache actions in persistent workers, behind a build setting
+    - Revises `b5406adc` and `c3bf80aa`, where every action started a JVM and loaded the compiler, and the cache
+      actions of `73246a89`. `//kotlin/settings:experimental_native_persistent_workers` (off, with its twin in
+      `BUILD.release.bazel`); the toolchain has it as `persistent_workers`.
+    - `klib.bzl`: `konanc_execution_requirements(tc, worker)` adds `supports-workers` and
+      `requires-worker-protocol: proto` for `KotlinNativeKlibCompile` and `KotlinNativeStaticCache` (both kinds of
+      caches) when the setting is on; `_run_konanc(worker = True)` for those two. `KotlinNativeLink` and
+      `KotlinNativeFrameworkFiles` are as they were; all keep `supports-path-mapping`.
+    - `KonanLauncher`: `main` with `--persistent_worker` calls `serve`, a singleplex proto worker over
+      `WorkRequestHandler` of `@bazel_worker_java` (new deps of `konan_launcher_lib`). `respond` runs `run` per
+      request, synchronized, with `System.out` captured into the response and restored; between requests
+      `System.out` is the standard error. A request with a request id gets an error.
+    - The compiler stays loaded by `compilerKey`, the compiler jars with their digests from the request:
+      `loadedEntryPoint` for konanc (cache actions, compilations without the Build Tools API), `loaded` of
+      `BtapiKlibCompiler` for the Build Tools API. `forgetCompilers` after an exit code that is neither success nor
+      a compilation error. `KlibCompilation.compilerKey`.
+    - `KonanLauncherTest.kt` (six worker tests; `fake/MainKt.java` counts its runs), `worker_test.bzl` (new, unit tests
+      of the execution requirements: a Starlark `Action` has no execution info to assert on), `toolchain_test.bzl`,
+      `with_persistent_workers` of `common.bzl`, and `NativeCompilationModesTest.kt` (a mode with both caches and
+      the setting, `--strategy=<mnemonic>=worker`, `--worker_sandboxing`, path mapping, and a byte comparison with a
+      build without the setting; every mode checks the execution requirements through `aquery`).
+    - `examples/native/repro_check.sh` builds a fourth time, with the setting. "Persistent workers" in
+      `docs/kmp.md`, the settings table, the CHANGELOG line. `docs/kotlin.md` is unchanged: no rule doc changed.
+    - The commit is unsigned. It has the co-author trailer of Junie, unlike the commits before it.
 
 ## Current public surface
 
@@ -553,6 +579,10 @@ upgrade script.
     with a static cache also compile into one of optimized code, below a link with `-opt` only, and such a link
     reads those, for a konan target whose distribution has a system cache of optimized code. The link does not
     optimize across the libraries it takes from caches. Alone it does nothing.
+  - `experimental_native_persistent_workers` (off): the klib compilations and the static cache actions run in
+    singleplex persistent workers, `KonanLauncher` processes that keep the compiler loaded between actions; links
+    stay processes. A worker is sandboxed only with `--worker_sandboxing`. The outputs are those of a build without
+    the setting.
   - `experimental_native_duplicate_declarations` (`error` by default, or `warning`): Kotlin/Native links promote
     duplicate declaration reports to errors unless a target sets its own `IR_LINKER_WARNING` level in `link_opts`.
     A link whose level is not `error`, or whose `link_opts` accept two klibs of one `unique_name`, reads no static
@@ -883,6 +913,30 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     `f5cb634a` and `96d94211`, with no setting and with `experimental_native_static_caches`.
   - `link_opts = ["-opt", "-g"]` is no case of its own, with a dSYM over caches without debug code: konanc fails on
     it (`Unsupported combination of flags: -opt and -g. Please pick one.`), with and without caches.
+- Persistent workers (`382034d7`):
+  - A setting that is off by default, for klib compilations and cache actions, not a worker for every konanc
+    action: Bazel runs a worker in the execroot unless the build has `--worker_sandboxing`, and keeps a pool of
+    launcher processes (12 of 297 to 600 MB, 4.6 GB, after a build of `examples/native`). Links stay processes: few,
+    heavy, and with an environment of their own (`ZERO_AR_DATE` for a dSYM), which a worker gets once.
+  - Singleplex, not multiplex: the launcher sets `System.err`, `System.out` and `konan.home`, one per process. The
+    actions declare no multiplex support, the launcher refuses a request with a request id, and `respond` is
+    synchronized.
+  - A request is a run of `KonanLauncher.run`, so scratch directories, `System.err`, hints and `konan.home` are per
+    request, as in a process. Do not move state of a run into the worker loop.
+  - The compiler is reused only for the same jar paths and digests, and dropped after a failure that is no
+    compilation error. A request without digests (a process run, a test) never keeps it.
+  - `WorkRequestHandler` of `@bazel_worker_java` directly, not `//src/main/kotlin/io/bazel/worker` of the JVM
+    builders: that one binds `System.in`/`System.out` itself, serves multiplex requests, and reduces the result to
+    0 or 1, while the launcher has three exit codes and decides by them whether to keep the compiler.
+  - The gate it passed, which a rework has to pass again: outputs byte-identical to a build without workers, and
+    the sum of the compile and cache action times of a cold build of `examples/native` at least 20% lower. Measured
+    (three cold builds each, macOS arm64, static caches on, sandboxed workers with path mapping): 214.0 s without,
+    108.6 s with, 88.8 s with `--noworker_sandboxing` (medians of the sums); median action 5.08 s and 1.35 s; cache
+    actions alone 52.0 s and 43.6 s; the build as a whole 163 s and 149 s. The 215 output files had the same SHA-256
+    in all nine builds.
+  - With the setting off nothing changes: `aquery` of `examples/native` with param files gave the same output for
+    `382034d7` and `023a8cc5`, with no setting (54 actions) and with both cache settings (72). With the setting on,
+    only the `ExecutionInfo` of the 33 compilations and 18 cache actions differs.
 - Kotlin/Native releases (`a16db5c5`):
   - `experimental_native_build_tools_api=false` and the konanc klib compilation it selects stay: a tested opt-out of
     the in-process compilation (`NativeCompilationModesTest`), not version compatibility. A release needs the runtime
@@ -1056,6 +1110,21 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     caches and `hello_release.kexe` byte-identical across checkout paths.
   - `native_compilation_modes_test` takes about 13 minutes with the added mode (about 6 before).
   - The commit is unsigned and has no co-author trailer, like `c8e8cb6e`.
+- Persistent workers (`382034d7`):
+  - It ran on a macOS arm64 host only, with Bazel 9.3.2 for the setting (`//examples:native` passes on Bazel 7, 8 and
+    9 with it off). No Linux host, no remote execution, no dynamic execution.
+  - Without `--worker_sandboxing` a worker can read files that are no inputs of its action, as every Bazel worker.
+    The unsandboxed builds of the measurement had the same outputs; nothing enforces it.
+  - No test looks into the state the compiler keeps between two requests. The evidence is the byte comparison of
+    `NativeCompilationModesTest` (sandboxed, both kinds of caches), of `repro_check.sh` and of the nine builds of
+    the measurement, which cover five konan targets. A new konanc release needs these runs again.
+  - The cache actions gain a sixth only: they spend their time generating code. Links are not in a worker.
+  - Bazel's JSON profile lacked one or two of the 33 compilations in four of the six builds with workers; with the
+    longest compilation of the build for each, the median sum with workers is 116.3 s instead of 108.6 s.
+  - The memory of a pool is not bounded by the rules: `--worker_max_instances` and `--worker_quit_after_build` are
+    the user's.
+  - `native_compilation_modes_test` takes about 15 minutes with the added mode, and `repro_check.sh` about 8.
+  - The commit is unsigned.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
@@ -1074,7 +1143,7 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   `@@platforms//host:constraints.bzl`.
   Inside an example, `bazel test //...` runs with the network off and path mapping on.
 - Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths, by default, with
-  static caches on, and with those of optimized code on as well; about 4 minutes) and
+  static caches on, with those of optimized code on as well, and with persistent workers; about 8 minutes) and
   `examples/native/e2e_linux_docker.sh`.
 - After a change of `kmp_maven` or of the installs of `examples/kmp` and `examples/kmp_app`: in each example,
   `bazel mod deps --lockfile_mode=update`, then `bazel --output_base=<scratch> mod deps --lockfile_mode=error` with
