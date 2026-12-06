@@ -895,7 +895,7 @@ def _config_stages_no_target_on_request_test(ctx):
     return unittest.end(env)
 
 def _compiler_build_file_declares_the_trees_test(ctx):
-    """The distribution BUILD file exposes konan/, the stdlib and each target's platform libraries and system cache."""
+    """The distribution BUILD file exposes konan/, the stdlib and each target's platform libraries and system caches."""
     env = unittest.begin(ctx)
 
     build_file = kotlin_native_compiler_build_file(["linux_arm64", "linux_x64"])
@@ -908,11 +908,13 @@ def _compiler_build_file_declares_the_trees_test(ctx):
         'path = "klib/platform/linux_x64"',
         'name = "system_cache_linux_arm64"',
         '["klib/cache/linux_x64-gSTATIC-system/**"]',
+        'name = "optimized_system_cache_linux_arm64"',
+        '["klib/cache/linux_x64-optSTATIC-system/**"]',
     ]:
         asserts.true(env, expected in build_file, expected)
 
-    # The system cache of a target is a filegroup apart from the tree, empty without the directory.
-    asserts.equals(env, 2, build_file.count("allow_empty = True"))
+    # Each system cache of a target is a filegroup apart from the tree, empty without the directory.
+    asserts.equals(env, 4, build_file.count("allow_empty = True"))
     for excluded in ['"bin/**"', '"klib/cache/**"', "macos_arm64"]:
         asserts.false(env, excluded in build_file, excluded)
 

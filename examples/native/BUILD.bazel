@@ -175,11 +175,28 @@ kt_native_binary(
     deps = [":app"],
 )
 
+# An optimized binary. Its link compiles the klibs of its libraries again, unless the build has
+# their static caches of optimized code (experimental_native_optimized_static_caches).
+kt_native_binary(
+    name = "hello_release",
+    srcs = ["Hello.kt"],
+    link_opts = ["-opt"],
+    module_name = "hello_release",
+    deps = [":app"],
+)
+
 sh_test(
     name = "hello_e2e_test",
     srcs = ["run_hello.sh"],
     args = ["$(rootpath :hello)"],
     data = [":hello"],
+)
+
+sh_test(
+    name = "hello_release_e2e_test",
+    srcs = ["run_hello.sh"],
+    args = ["$(rootpath :hello_release)"],
+    data = [":hello_release"],
 )
 
 # --- tests: a test runner of the host target, which bazel test runs ---

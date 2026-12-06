@@ -5,8 +5,10 @@ repositories of a linux_arm64 host building for linux_arm64 and ios_simulator_ar
 stages them, and macos_arm64, whose bundle does not. A test transitions to the platform of a konan
 target and adds the fake toolchain of that target (see for_target). The two jars of
 testdata/btapi_runtime stand in for the Build Tools API runtime repository of the release.
-The distribution has a system cache for each of the three targets, and
-fake_linux_arm64_without_system_cache_toolchain is the linux_arm64 one of a distribution without.
+The distribution has a system cache of debug code and one of optimized code for each of the three
+targets. fake_linux_arm64_without_system_cache_toolchain is the linux_arm64 one of a distribution
+without either, and fake_linux_arm64_without_optimized_system_cache_toolchain the one of a
+distribution without the second.
 
 fake_ios_simulator_arm64_cc_toolchain stands in for the C++ toolchain apple_support registers on a
 Mac: it compiles Objective-C, which kt_native_xctest_library needs, on any host (see
@@ -50,6 +52,10 @@ DSYM_SUFFIX = ".dSYM"
 # The directory and the one file of the fake system cache of a konan target.
 SYSTEM_CACHE = HOME + "/klib/cache/%s-gSTATIC-system"
 SYSTEM_CACHE_FILE = SYSTEM_CACHE + "/stdlib-cache/marker"
+
+# The same of its fake system cache of optimized code.
+OPTIMIZED_SYSTEM_CACHE = HOME + "/klib/cache/%s-optSTATIC-system"
+OPTIMIZED_SYSTEM_CACHE_FILE = OPTIMIZED_SYSTEM_CACHE + "/stdlib-cache/marker"
 
 # The jars of the fake Build Tools API runtime, in the order of the toolchain's btapi_classpath.
 BTAPI_RUNTIME = [
@@ -96,6 +102,12 @@ def with_static_caches(config_settings):
     """`config_settings` with the build setting experimental_native_static_caches on."""
     settings = dict(config_settings)
     settings[str(Label("//kotlin/settings:experimental_native_static_caches"))] = True
+    return settings
+
+def with_optimized_static_caches(config_settings):
+    """`config_settings` with the build setting experimental_native_optimized_static_caches on."""
+    settings = dict(config_settings)
+    settings[str(Label("//kotlin/settings:experimental_native_optimized_static_caches"))] = True
     return settings
 
 def with_duplicate_declarations(config_settings, level):
@@ -213,7 +225,7 @@ fake_cc_toolchain_config = rule(
     provides = [CcToolchainConfigInfo],
 )
 
-def _define_fake_toolchain(name, target, system_cache = None):
+def _define_fake_toolchain(name, target, system_cache = None, optimized_system_cache = None):
     define_kt_native_toolchain(
         name = name,
         konan_target = target,
@@ -224,6 +236,8 @@ def _define_fake_toolchain(name, target, system_cache = None):
         platform_libs = "//%s/testdata/konan_home:platform_%s" % (PACKAGE, target),
         konan_deps = "//%s/testdata/konan_deps:%s" % (PACKAGE, target),
         system_cache = "//%s/testdata/konan_home:%s" % (PACKAGE, system_cache or "system_cache_" + target),
+        optimized_system_cache = "//%s/testdata/konan_home:%s" %
+                                 (PACKAGE, optimized_system_cache or "optimized_system_cache_" + target),
         btapi_runtime = ":fake_btapi_runtime",
         exec_compatible_with = [],
         target_compatible_with = KONAN_TARGETS[target].constraints,
@@ -234,7 +248,8 @@ def define_fake_toolchains():
     """Declares fake_<target>_toolchain for ios_simulator_arm64, linux_arm64 and macos_arm64, over the trees of testdata/.
 
     Also declares fake_linux_arm64_without_system_cache_toolchain, of a distribution without static caches for
-    the target, and fake_ios_simulator_arm64_cc_toolchain, a C++ toolchain for ios_simulator_arm64.
+    the target, fake_linux_arm64_without_optimized_system_cache_toolchain, of one without those of optimized
+    code, and fake_ios_simulator_arm64_cc_toolchain, a C++ toolchain for ios_simulator_arm64.
     """
     native.filegroup(
         name = "fake_btapi_runtime",
@@ -246,6 +261,12 @@ def define_fake_toolchains():
         "fake_linux_arm64_without_system_cache_toolchain",
         "linux_arm64",
         system_cache = "no_system_cache",
+        optimized_system_cache = "no_system_cache",
+    )
+    _define_fake_toolchain(
+        "fake_linux_arm64_without_optimized_system_cache_toolchain",
+        "linux_arm64",
+        optimized_system_cache = "no_system_cache",
     )
 
     native.filegroup(name = "fake_cc_toolchain_files")

@@ -9,8 +9,9 @@ its link dependencies and `target_compatible_with`.
 Every toolchain also carries the KonanLauncher binary its actions run (see klib.bzl), the konan
 target of its exec host and, for an Apple target, the environment and execution requirements of an
 action using Xcode. It reads the build settings //kotlin/settings:experimental_native_header_klibs,
-experimental_native_build_tools_api, experimental_native_static_caches and
-experimental_native_duplicate_declarations, so every Kotlin/Native rule sees one value of each.
+experimental_native_build_tools_api, experimental_native_static_caches,
+experimental_native_optimized_static_caches and experimental_native_duplicate_declarations, so
+every Kotlin/Native rule sees one value of each.
 """
 
 load("@bazel_skylib//lib:dicts.bzl", "dicts")
@@ -66,6 +67,14 @@ kt_native_deps_view = rule(
     provides = [KonanDepsInfo],
 )
 
+def _system_cache(konan_home, attr_name, relative, files):
+    """The system cache `relative` of the distribution `konan_home`, of which `files` must be the files."""
+    directory = konan_home.path + "/" + relative
+    for file in files:
+        if not file.path.startswith(directory + "/"):
+            fail("%s must be the files of %s, not %s" % (attr_name, directory, file.path))
+    return struct(dir = directory, files = depset(files))
+
 def _kt_native_toolchain_impl(ctx):
     konan_target = ctx.attr.konan_target
     konan_home = ctx.attr.konan_home[DirectoryInfo]
@@ -107,17 +116,30 @@ def _kt_native_toolchain_impl(ctx):
         btapi_classpath = depset(ctx.files.btapi_runtime)
 
     # A cache is native code, which only compiles with the link dependencies of the target, and
-    # konanc builds one on the caches of the libraries of the distribution.
+    # konanc builds one on the caches of the libraries of the distribution: those of debug code
+    # and, for the caches of optimized code, those of optimized code.
     static_caches = None
     if (ctx.attr._experimental_native_static_caches[BuildSettingInfo].value and
         ctx.files.system_cache and konan_deps.staged):
-        system_cache = konan_home.path + "/" + konan_system_cache(konan_target)
-        for file in ctx.files.system_cache:
-            if not file.path.startswith(system_cache + "/"):
-                fail("system_cache must be the files of %s, not %s" % (system_cache, file.path))
+        system_cache = _system_cache(
+            konan_home,
+            "system_cache",
+            konan_system_cache(konan_target),
+            ctx.files.system_cache,
+        )
+        optimized = None
+        if (ctx.attr._experimental_native_optimized_static_caches[BuildSettingInfo].value and
+            ctx.files.optimized_system_cache):
+            optimized = _system_cache(
+                konan_home,
+                "optimized_system_cache",
+                konan_system_cache(konan_target, optimized = True),
+                ctx.files.optimized_system_cache,
+            )
         static_caches = struct(
-            dir = system_cache,
-            files = depset(ctx.files.system_cache),
+            dir = system_cache.dir,
+            files = system_cache.files,
+            optimized = optimized,
         )
 
     return [platform_common.ToolchainInfo(
@@ -184,6 +206,13 @@ _kt_native_toolchain = rule(
             executable = True,
             cfg = "exec",
         ),
+        "optimized_system_cache": attr.label(
+            doc = "the files of klib/cache/<konan_target>-optSTATIC-system of the distribution, the " +
+                  "static caches of optimized code of its libraries; empty for a target the " +
+                  "distribution has no such caches for",
+            mandatory = True,
+            allow_files = True,
+        ),
         "platform_libs": attr.label(
             doc = "klib/platform/<konan_target> of the distribution",
             mandatory = True,
@@ -216,6 +245,11 @@ _kt_native_toolchain = rule(
             default = Label("//kotlin/settings:experimental_native_header_klibs"),
             providers = [BuildSettingInfo],
         ),
+        "_experimental_native_optimized_static_caches": attr.label(
+            doc = "whether the libraries below a link also compile into static caches of optimized code, which a link with -opt reads",
+            default = Label("//kotlin/settings:experimental_native_optimized_static_caches"),
+            providers = [BuildSettingInfo],
+        ),
         "_experimental_native_static_caches": attr.label(
             doc = "whether the libraries below a link compile into static caches, which the link reads",
             default = Label("//kotlin/settings:experimental_native_static_caches"),
@@ -236,6 +270,7 @@ def define_kt_native_toolchain(
         platform_libs,
         konan_deps,
         system_cache,
+        optimized_system_cache,
         btapi_runtime,
         exec_compatible_with,
         target_compatible_with,
@@ -256,6 +291,8 @@ def define_kt_native_toolchain(
       konan_deps: the kt_native_deps_view of konan_target.
       system_cache: the files of klib/cache/<konan_target>-gSTATIC-system under konan_home; an empty
         target for a konan target without them.
+      optimized_system_cache: the files of klib/cache/<konan_target>-optSTATIC-system under
+        konan_home; an empty target for a konan target without them.
       btapi_runtime: the Kotlin/Native Build Tools API implementation jars of the release of
         konan_home.
       exec_compatible_with: the constraints of the exec host.
@@ -273,6 +310,7 @@ def define_kt_native_toolchain(
         platform_libs = platform_libs,
         konan_deps = konan_deps,
         system_cache = system_cache,
+        optimized_system_cache = optimized_system_cache,
         btapi_runtime = btapi_runtime,
         tags = ["manual"],
         visibility = visibility,
@@ -309,6 +347,7 @@ def define_kt_native_toolchains():
                 platform_libs = dist + ":platform_" + target,
                 konan_deps = deps + ":" + target,
                 system_cache = dist + ":system_cache_" + target,
+                optimized_system_cache = dist + ":optimized_system_cache_" + target,
                 btapi_runtime = "@com_github_jetbrains_kotlin_native_btapi//:runtime",
                 exec_compatible_with = host.constraints,
                 target_compatible_with = KONAN_TARGETS[target].constraints,

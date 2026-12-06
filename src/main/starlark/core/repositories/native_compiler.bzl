@@ -90,7 +90,7 @@ exports_files(["konan/konan.properties"])
 
 # What konanc reads under -Dkonan.home: the compiler (konan/), the stdlib and the platform
 # libraries of the targets this host builds for. bin/ stays out, as run_konan resolves the
-# real repository path, outside the sandbox, and so does klib/cache: the static cache of the
+# real repository path, outside the sandbox, and so does klib/cache: each static cache of the
 # libraries of a target is a filegroup of its own, which only the actions that use caches read.
 directory(
     name = "home",
@@ -110,7 +110,7 @@ subdirectory(
 )
 """
 
-# allow_empty: the distribution of a host has a system cache for some of its targets only.
+# allow_empty: the distribution of a host has system caches for some of its targets only.
 _COMPILER_PLATFORM_LIBS = """
 subdirectory(
     name = "platform_{target}",
@@ -125,14 +125,22 @@ filegroup(
         allow_empty = True,
     ),
 )
+
+filegroup(
+    name = "optimized_system_cache_{target}",
+    srcs = glob(
+        ["{optimized_system_cache}/**"],
+        allow_empty = True,
+    ),
+)
 """
 
 def kotlin_native_compiler_build_file(konan_targets):
     """The BUILD file of a distribution repository.
 
     Per konan target it declares `platform_<target>`, its platform libraries, and
-    `system_cache_<target>`, the files of its system cache (see konan_system_cache), none for a
-    target without one.
+    `system_cache_<target>` and `optimized_system_cache_<target>`, the files of its system caches
+    of debug and of optimized code (see konan_system_cache), none for a target without one.
 
     Args:
       konan_targets: the konan targets the host of the distribution builds for.
@@ -147,7 +155,11 @@ def kotlin_native_compiler_build_file(konan_targets):
         srcs = repr(srcs),
     )
     return content + "".join([
-        _COMPILER_PLATFORM_LIBS.format(target = target, system_cache = konan_system_cache(target))
+        _COMPILER_PLATFORM_LIBS.format(
+            target = target,
+            system_cache = konan_system_cache(target),
+            optimized_system_cache = konan_system_cache(target, optimized = True),
+        )
         for target in konan_targets
     ])
 

@@ -65,14 +65,15 @@ EXEC_HOSTS = {
     ),
 }
 
-def konan_system_cache(konan_target):
+def konan_system_cache(konan_target, optimized = False):
     """The directory of the static caches a distribution ships for `konan_target`, relative to its root.
 
-    They are the debug caches of the standard library and the platform libraries of the target, which
-    the caches of other libraries are built on. The distribution of a host has them for the targets
-    the host caches (cacheableTargets of konan.properties): the directory exists for those only.
+    They are the caches of the standard library and the platform libraries of the target, which the
+    caches of other libraries are built on: the ones of debug code or, with `optimized`, the ones of
+    optimized code, for a link with `-opt`. The distribution of a host has them for the targets the
+    host caches (cacheableTargets of konan.properties): the directories exist for those only.
     """
-    return "klib/cache/%s-gSTATIC-system" % konan_target
+    return "klib/cache/%s-%sSTATIC-system" % (konan_target, "opt" if optimized else "g")
 
 def konan_cache_host(konan_target):
     """The konan target the static caches of `konan_target` name as their host, on every exec host.

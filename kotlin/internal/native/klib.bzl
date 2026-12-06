@@ -33,6 +33,11 @@ _TEMP_DIR = "%s.konan_tmp"
 _DEBUG_EXECROOT = "/__execroot__"
 _IR_LINKER_WARNING_LEVEL = "-Xwarning-level=IR_LINKER_WARNING:"
 _DUPLICATED_UNIQUE_NAME_STRATEGY = "-Xklib-duplicated-unique-name-strategy="
+_OPTIMIZE = "-opt"
+
+# With -opt, konanc reads and writes caches with this binary option only: without it, it compiles
+# every klib in the link and warns that the caches are not used, and a cache action fails.
+_RELEASE_BINARY_CACHE = "-Xbinary=enableReleaseBinaryCache=true"
 
 _ENV = {
     # As the distribution's bin/run_konan sets it (the in-process compiler also sets it itself).
@@ -138,6 +143,17 @@ def accepts_duplicate_unique_names(opts):
         if opt.startswith(_DUPLICATED_UNIQUE_NAME_STRATEGY) and opt[len(_DUPLICATED_UNIQUE_NAME_STRATEGY):] != "deny":
             return True
     return False
+
+def optimizes(opts):
+    """Whether konanc generates optimized code with `opts`.
+
+    Args:
+      opts: the konanc options of a link.
+
+    Returns:
+      True when `opts` have `-opt`.
+    """
+    return _OPTIMIZE in opts
 
 def _konanc_args(
         ctx,
@@ -316,7 +332,8 @@ def kt_native_cache(
         klib_deps,
         abi_caches,
         progress_message,
-        complete_linkage = False):
+        complete_linkage = False,
+        optimized = False):
     """Registers the action compiling a klib into a static cache with konanc, for the konan target of the toolchain.
 
     The cache is the native code of the klib, a static library, which a link reads instead of
@@ -325,6 +342,10 @@ def kt_native_cache(
     trees of those caches, and the compile klibs of the deps, so it does not run again for a change
     of the code of a dep alone. The toolchain must have static caches (its static_caches), whose
     system cache holds the caches of the libraries of the distribution.
+
+    A cache is debug code or, with `optimized`, optimized code, each built on the caches of the
+    same kind. konanc does not tell the two apart when it reads one, so they are different outputs:
+    the rules give a link the kind it generates.
 
     The launcher makes the cache independent of the executor and of the exec host, and writes its
     ABI tree (see StaticCache.kt).
@@ -336,13 +357,17 @@ def kt_native_cache(
       abi_output: the directory the launcher writes the ABI tree of the cache to.
       klib_deps: a depset of the klibs `klib` depends on, transitively, as a compilation against
         them reads them (see collect_compile_klib_deps).
-      abi_caches: a depset of the ABI trees of the caches of `klib_deps`: each of them has a cache.
+      abi_caches: a depset of the ABI trees of the caches of `klib_deps`: each of them has a cache
+        of the kind of this one.
       progress_message: the progress message of the action.
       complete_linkage: whether a declaration that `klib` uses and `klib_deps` lack fails the
         action. konanc otherwise compiles the use into code that throws when it runs, as a link
         does.
+      optimized: whether the cache is optimized code, as a link with `-opt` generates it. The
+        toolchain must then have the system cache of optimized code (static_caches.optimized).
     """
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
+    system_cache = tc.static_caches.optimized if optimized else tc.static_caches
 
     args = _konanc_args(
         ctx,
@@ -353,8 +378,13 @@ def kt_native_cache(
         stage_link_deps = True,
     )
 
-    # Debug code, as in the system cache the cache is built on, <target>-gSTATIC-system.
-    args.add("-g")
+    # The code of the system cache the cache is built on: debug code, as in
+    # <target>-gSTATIC-system, or optimized code, as in <target>-optSTATIC-system.
+    if optimized:
+        args.add(_OPTIMIZE)
+        args.add(_RELEASE_BINARY_CACHE)
+    else:
+        args.add("-g")
     if complete_linkage:
         args.add("-Xpartial-linkage-loglevel=error")
 
@@ -363,7 +393,7 @@ def kt_native_cache(
 
     # The first cache directory is the one konanc writes to.
     args.add_all([output], format_each = "-Xcache-directory=%s", expand_directories = False)
-    args.add("-Xcache-directory=" + tc.static_caches.dir)
+    args.add("-Xcache-directory=" + system_cache.dir)
     args.add_all(abi_caches, format_each = "-Xcache-directory=%s", expand_directories = False)
     args.add_all(klib_deps, before_each = "-l")
 
@@ -373,7 +403,7 @@ def kt_native_cache(
         args = args,
         inputs = depset(
             [klib],
-            transitive = [klib_deps, abi_caches, tc.static_caches.files, tc.compile_inputs, tc.konan_deps.files],
+            transitive = [klib_deps, abi_caches, system_cache.files, tc.compile_inputs, tc.konan_deps.files],
         ),
         outputs = [output, abi_output],
         mnemonic = "KotlinNativeStaticCache",
@@ -415,9 +445,11 @@ def kt_native_link(
         system cache of the toolchain, which must have static caches. It compiles the other klibs.
         A cache is among them with those of the klibs its klib depends on. konanc finds the cache
         of a klib by the unique_name of the klib, so `klib_deps` must have one klib of each name,
-        as konanc requires by default. None links without caches: it compiles every klib, as a
-        link that tolerates duplicate declarations or klibs of one unique_name must (see
-        link_reads_caches of link.bzl).
+        as konanc requires by default. With `-opt` in `opts`, they are the caches of optimized
+        code, and the toolchain must have the system cache of that code: such a link does not
+        optimize across the libraries it takes from caches. None links without caches: it compiles
+        every klib, as a link that tolerates duplicate declarations or klibs of one unique_name
+        must (see link_reads_caches of link.bzl).
       extra_args: the konanc options of the rule, e.g. -generate-test-runner.
       extra_outputs: the Files konanc writes next to `output`, e.g. the C header of a static library,
         `lib<name>_api.h`.
@@ -446,9 +478,13 @@ def kt_native_link(
     args.add_all(export_klibs, format_each = "-Xexport-library=%s")
     cache_inputs = []
     if caches != None:
-        args.add("-Xcache-directory=" + tc.static_caches.dir)
+        system_cache = tc.static_caches
+        if optimizes(opts):
+            system_cache = tc.static_caches.optimized
+            args.add(_RELEASE_BINARY_CACHE)
+        args.add("-Xcache-directory=" + system_cache.dir)
         args.add_all(caches, format_each = "-Xcache-directory=%s", expand_directories = False)
-        cache_inputs = [caches, tc.static_caches.files]
+        cache_inputs = [caches, system_cache.files]
     args.add_all(opts)
     args.add_all("-o", [output], expand_directories = False)
 

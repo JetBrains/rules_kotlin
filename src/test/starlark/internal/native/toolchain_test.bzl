@@ -11,11 +11,14 @@ load(
     "DEP_NAMES",
     "FAKE_HOST",
     "HOME",
+    "OPTIMIZED_SYSTEM_CACHE",
+    "OPTIMIZED_SYSTEM_CACHE_FILE",
     "SYSTEM_CACHE",
     "SYSTEM_CACHE_FILE",
     "not_on_windows",
     "with_header_klibs",
     "with_native_btapi",
+    "with_optimized_static_caches",
     "with_static_caches",
 )
 
@@ -90,6 +93,17 @@ def _static_caches_toolchain_info_test_impl(ctx):
         [f.path for f in info.static_caches.files.to_list()],
     )
 
+    # The system cache of optimized code, with the build setting of the caches of that code.
+    optimized = info.static_caches.optimized
+    asserts.equals(env, ctx.attr.optimized, optimized != None)
+    if optimized != None:
+        asserts.equals(env, OPTIMIZED_SYSTEM_CACHE % "linux_arm64", optimized.dir)
+        asserts.equals(
+            env,
+            [OPTIMIZED_SYSTEM_CACHE_FILE % "linux_arm64"],
+            [f.path for f in optimized.files.to_list()],
+        )
+
     # The compilation of a klib still reads no cache.
     asserts.equals(
         env,
@@ -131,15 +145,31 @@ header_klibs_toolchain_info_test = analysistest.make(
     config_settings = with_header_klibs({}),
 )
 
+_OPTIMIZED_ATTRS = {
+    "optimized": attr.bool(doc = "whether the toolchain has the system cache of optimized code"),
+}
+
 static_caches_toolchain_info_test = analysistest.make(
     _static_caches_toolchain_info_test_impl,
+    attrs = _OPTIMIZED_ATTRS,
     config_settings = with_static_caches({}),
+)
+optimized_static_caches_toolchain_info_test = analysistest.make(
+    _static_caches_toolchain_info_test_impl,
+    attrs = _OPTIMIZED_ATTRS,
+    config_settings = with_optimized_static_caches(with_static_caches({})),
 )
 
 # With static caches on, but no system cache for the target or no link dependencies to compile one with.
 no_static_caches_toolchain_info_test = analysistest.make(
     _no_static_caches_toolchain_info_test_impl,
     config_settings = with_static_caches({}),
+)
+
+# With the caches of optimized code on, and static caches off.
+optimized_static_caches_alone_toolchain_info_test = analysistest.make(
+    _no_static_caches_toolchain_info_test_impl,
+    config_settings = with_optimized_static_caches({}),
 )
 
 # With the Build Tools API off: klib compilations run the konanc command line.
@@ -201,11 +231,34 @@ def native_toolchain_test_suite(name):
         target_compatible_with = not_on_windows(),
     )
 
+    # With the build setting experimental_native_optimized_static_caches as well, it has the system
+    # cache of optimized code, unless the distribution has none for the target. That setting alone
+    # gives no caches.
+    optimized_static_caches_toolchain_info_test(
+        name = "optimized_static_caches_toolchain_info_test",
+        target_under_test = ":fake_linux_arm64_toolchain_impl",
+        optimized = True,
+        target_compatible_with = not_on_windows(),
+    )
+    optimized_static_caches_toolchain_info_test(
+        name = "optimized_static_caches_without_system_cache_toolchain_info_test",
+        target_under_test = ":fake_linux_arm64_without_optimized_system_cache_toolchain_impl",
+        target_compatible_with = not_on_windows(),
+    )
+    optimized_static_caches_alone_toolchain_info_test(
+        name = "optimized_static_caches_alone_toolchain_info_test",
+        target_under_test = ":fake_linux_arm64_toolchain_impl",
+        target_compatible_with = not_on_windows(),
+    )
+
     native.test_suite(
         name = name,
         tests = [
             ":btapi_off_toolchain_info_test",
             ":header_klibs_toolchain_info_test",
+            ":optimized_static_caches_alone_toolchain_info_test",
+            ":optimized_static_caches_toolchain_info_test",
+            ":optimized_static_caches_without_system_cache_toolchain_info_test",
             ":static_caches_toolchain_info_test",
             ":static_caches_unstaged_toolchain_info_test",
             ":static_caches_without_system_cache_toolchain_info_test",

@@ -9,7 +9,9 @@ its exports alone.
 With the build setting //kotlin/settings:experimental_native_static_caches, the link takes the code
 of the klibs of the deps from their static caches instead of compiling it (see cache.bzl). The
 caches are debug code, so a link with `-opt` in its link_opts does not use them, and neither does
-one for a konan target without caches. A cache has the code of its klib against the declarations of
+one for a konan target without caches. With experimental_native_optimized_static_caches as well, a
+link with `-opt` takes the code from the caches of optimized code instead, and gives up optimizing
+across the libraries it takes from them. A cache has the code of its klib against the declarations of
 the klibs below it, so only a link that fails on duplicate top-level declarations uses them: one
 that tolerates duplicates can pick the declaration of another klib, and compiles every klib itself.
 So does a link whose link_opts accept two klibs of one unique_name: konanc finds a cache by the
@@ -32,6 +34,7 @@ load(
     "kt_native_compile",
     "kt_native_link",
     "native_module_name",
+    "optimizes",
 )
 load(":providers.bzl", "KtKlibInfo")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
@@ -47,7 +50,10 @@ LINK_ATTRS = dict(TRANSITION_ATTRS, **{
         doc = """More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the
         linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With
         `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which
-        are debug code. The caches are compiled with the options of the rules alone: an option that changes the code
+        are debug code, unless the build setting experimental_native_optimized_static_caches is on as well: it then
+        takes the optimized code of each library from a cache of its own, and does not optimize across the libraries
+        it takes from caches, so the binary is larger and can be slower than one of a link that compiles every klib.
+        The caches are compiled with the options of the rules alone: an option that changes the code
         konanc generates reaches the code the link compiles, not the code of the caches. For an Apple `kt_native_binary`
         or `kt_native_test`, `link_opts = ["-g"]` also writes `<name>.kexe.dSYM` as a default output and runfile, with
         debug paths relative to the workspace. There is no dSYM for frameworks, XCTest libraries or Linux targets.
@@ -125,9 +131,11 @@ def link_reads_caches(ctx):
       ctx: the context of a rule with LINK_ATTRS, using the Kotlin/Native toolchain type.
 
     Returns:
-      True when the konan target has static caches (see the toolchain), the link is not
-      optimized, as the caches are debug code, and it fails on duplicate top-level declarations
-      (see duplicate_declarations_level) and on two klibs of one unique_name (see
+      True when the konan target has static caches (see the toolchain), of the code the link
+      generates: the caches are debug code, and a link with `-opt` reads those of optimized code,
+      which the toolchain has with the build setting experimental_native_optimized_static_caches
+      alone. The link also fails on duplicate top-level declarations (see
+      duplicate_declarations_level) and on two klibs of one unique_name (see
       accepts_duplicate_unique_names). Without a duplicate among its klibs, each declaration a
       cache refers to is the one the link resolves; a link that tolerates a duplicate can resolve
       it to another klib, with another layout, than the cache was compiled against. With one klib
@@ -137,7 +145,7 @@ def link_reads_caches(ctx):
     """
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
     return (tc.static_caches != None and
-            "-opt" not in ctx.attr.link_opts and
+            (not optimizes(ctx.attr.link_opts) or tc.static_caches.optimized != None) and
             duplicate_declarations_level(tc, ctx.attr.link_opts) == "error" and
             not accepts_duplicate_unique_names(ctx.attr.link_opts))
 
@@ -188,7 +196,7 @@ def link_native(
     klib_deps = collect_klib_deps(tc.konan_target, ctx.attr.deps + extra_deps)
     caches = None
     if link_reads_caches(ctx):
-        caches = collect_caches(ctx.attr.deps + extra_deps)
+        caches = collect_caches(ctx.attr.deps + extra_deps, optimized = optimizes(ctx.attr.link_opts))
     main_klib = None
     if fragments.srcs if fragments else ctx.files.srcs:
         main_klib = ctx.actions.declare_file("_kt_native/%s.klib" % ctx.label.name)

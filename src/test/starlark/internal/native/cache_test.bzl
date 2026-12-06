@@ -24,6 +24,8 @@ load("//kotlin/internal/native:cache.bzl", "kt_native_cache_aspect")
 load("//kotlin/internal/native:providers.bzl", "KtNativeCacheInfo")
 load(
     ":common.bzl",
+    "OPTIMIZED_SYSTEM_CACHE",
+    "OPTIMIZED_SYSTEM_CACHE_FILE",
     "PACKAGE",
     "SYSTEM_CACHE",
     "SYSTEM_CACHE_FILE",
@@ -36,10 +38,14 @@ load(
     "tool_arguments",
     "with_duplicate_declarations",
     "with_fake_cc_toolchain",
+    "with_optimized_static_caches",
     "with_static_caches",
 )
 
 _CACHE_DIRECTORY = "-Xcache-directory="
+
+# The konanc option with which a link with -opt reads caches.
+_RELEASE_BINARY_CACHE = "-Xbinary=enableReleaseBinaryCache=true"
 
 # The konanc option with the level at which a link reports duplicate top-level declarations.
 _DUPLICATE_DECLARATIONS_LEVEL = "-Xwarning-level=IR_LINKER_WARNING:"
@@ -61,16 +67,22 @@ def _cached_link_test_impl(ctx):
     inputs = [f.path for f in link.inputs.to_list()]
 
     # The system cache first, with the caches of the libraries of the distribution, then the cache
-    # of each library that has one.
+    # of each library that has one: those of optimized code for a link with -opt, which konanc
+    # reads with its binary option alone, else those of debug code.
+    system_cache = OPTIMIZED_SYSTEM_CACHE if ctx.attr.optimized else SYSTEM_CACHE
+    system_cache_file = OPTIMIZED_SYSTEM_CACHE_FILE if ctx.attr.optimized else SYSTEM_CACHE_FILE
     directories = prefixed(tool, _CACHE_DIRECTORY)
-    asserts.equals(env, SYSTEM_CACHE % ctx.attr.konan_target, directories[0])
-    asserts.true(env, SYSTEM_CACHE_FILE % ctx.attr.konan_target in inputs, "the system cache should be an input")
+    asserts.equals(env, system_cache % ctx.attr.konan_target, directories[0])
+    asserts.true(env, system_cache_file % ctx.attr.konan_target in inputs, "the system cache should be an input")
     asserts.equals(env, ctx.attr.caches, _basenames(directories[1:]))
     for directory in directories[1:]:
         asserts.true(env, directory in inputs, "%s should be an input" % directory)
+    asserts.equals(env, ctx.attr.optimized, "-opt" in tool)
+    asserts.equals(env, ctx.attr.optimized, _RELEASE_BINARY_CACHE in tool, str(tool))
 
-    # A link reads the code of the caches, not their ABI trees, and no cache of another target.
-    asserts.equals(env, [], [path for path in inputs if path.endswith(".kncache_abi")])
+    # A link reads the code of the caches, not their ABI trees, and no cache of another target or
+    # of the other code.
+    asserts.equals(env, [], [path for path in inputs if path.endswith("_abi")])
     asserts.equals(
         env,
         [],
@@ -89,6 +101,7 @@ def _uncached_link_test_impl(ctx):
     link = single_action(env, "KotlinNativeLink")
     tool = tool_arguments(link.argv)
     asserts.equals(env, [], prefixed(tool, _CACHE_DIRECTORY))
+    asserts.false(env, _RELEASE_BINARY_CACHE in tool, str(tool))
     asserts.equals(
         env,
         [],
@@ -137,6 +150,20 @@ def _cache_info_test_impl(ctx):
         asserts.true(env, cache.is_directory, cache.path)
         asserts.equals(env, PACKAGE + "/" + cache.basename, cache.short_path)
 
+    # The same of the caches of optimized code, which a library has next to its cache with the
+    # build setting of those caches alone.
+    asserts.equals(env, ctx.attr.optimized_cached, info.optimized_cached)
+    asserts.equals(
+        env,
+        ctx.attr.optimized_caches,
+        _basenames([cache.path for cache in info.optimized_caches.to_list()]),
+    )
+    asserts.equals(
+        env,
+        [name + "_abi" for name in ctx.attr.optimized_caches],
+        _basenames([abi.path for abi in info.optimized_abi_caches.to_list()]),
+    )
+
     return analysistest.end(env)
 
 _LINUX_ARM64 = with_static_caches(for_target("linux_arm64"))
@@ -152,6 +179,17 @@ _LINUX_ARM64_WITHOUT_SYSTEM_CACHE = dict(_LINUX_ARM64, **{
     ],
 })
 
+# With the caches of optimized code as well.
+_LINUX_ARM64_OPTIMIZED = with_optimized_static_caches(_LINUX_ARM64)
+
+# The same, with the linux_arm64 toolchain of a distribution without a system cache of optimized
+# code for the target.
+_LINUX_ARM64_WITHOUT_OPTIMIZED_SYSTEM_CACHE = dict(_LINUX_ARM64_OPTIMIZED, **{
+    "//command_line_option:extra_toolchains": [
+        str(Label("//%s:fake_linux_arm64_without_optimized_system_cache_toolchain" % PACKAGE)),
+    ],
+})
+
 # A platform no Kotlin/Native toolchain builds for.
 _WITHOUT_TOOLCHAIN = with_static_caches({
     "//command_line_option:platforms": [str(Label("//%s:cache_platform_without_toolchain" % PACKAGE))],
@@ -161,6 +199,7 @@ _LINK_ATTRS = {
     "caches": attr.string_list(doc = "the basenames of the caches of the libraries the link reads, sorted"),
     "klibs": attr.string_list(doc = "the basenames of the klibs the link gets with -l, sorted"),
     "konan_target": attr.string(doc = "the konan target of the link"),
+    "optimized": attr.bool(doc = "whether the link has -opt, and reads the caches of optimized code"),
 }
 
 _DEAD_STRIP_ATTRS = {
@@ -170,6 +209,8 @@ _DEAD_STRIP_ATTRS = {
 _INFO_ATTRS = {
     "cached": attr.bool(doc = "whether the target has a cache"),
     "caches": attr.string_list(doc = "the basenames of the caches of the target and of the libraries below it, sorted"),
+    "optimized_cached": attr.bool(doc = "whether the target has a cache of optimized code"),
+    "optimized_caches": attr.string_list(doc = "the basenames of the caches of optimized code of the target and of the libraries below it, sorted"),
 }
 
 cached_link_linux_arm64_test = analysistest.make(
@@ -239,10 +280,56 @@ xctest_dead_strip_with_duplicate_warnings_test = analysistest.make(
     config_settings = with_duplicate_declarations(with_fake_cc_toolchain(_IOS_SIMULATOR_ARM64), "warning"),
 )
 
+# With both build settings: static caches on, and those of optimized code.
+cached_link_with_optimized_caches_test = analysistest.make(
+    _cached_link_test_impl,
+    attrs = _LINK_ATTRS,
+    config_settings = _LINUX_ARM64_OPTIMIZED,
+)
+uncached_link_with_optimized_caches_test = analysistest.make(
+    _uncached_link_test_impl,
+    attrs = _LINK_ATTRS,
+    config_settings = _LINUX_ARM64_OPTIMIZED,
+)
+cached_link_without_optimized_system_cache_test = analysistest.make(
+    _cached_link_test_impl,
+    attrs = _LINK_ATTRS,
+    config_settings = _LINUX_ARM64_WITHOUT_OPTIMIZED_SYSTEM_CACHE,
+)
+uncached_link_without_optimized_system_cache_test = analysistest.make(
+    _uncached_link_test_impl,
+    attrs = _LINK_ATTRS,
+    config_settings = _LINUX_ARM64_WITHOUT_OPTIMIZED_SYSTEM_CACHE,
+)
+xctest_dead_strip_with_optimized_caches_test = analysistest.make(
+    _xctest_dead_strip_test_impl,
+    attrs = _DEAD_STRIP_ATTRS,
+    config_settings = with_optimized_static_caches(with_fake_cc_toolchain(_IOS_SIMULATOR_ARM64)),
+)
+
+# With the caches of optimized code on, and static caches off.
+uncached_link_with_optimized_caches_alone_test = analysistest.make(
+    _uncached_link_test_impl,
+    attrs = _LINK_ATTRS,
+    config_settings = with_optimized_static_caches(for_target("linux_arm64")),
+)
+
 cache_info_test = analysistest.make(
     _cache_info_test_impl,
     attrs = _INFO_ATTRS,
     config_settings = _LINUX_ARM64,
+    extra_target_under_test_aspects = [kt_native_cache_aspect],
+)
+cache_info_with_optimized_caches_test = analysistest.make(
+    _cache_info_test_impl,
+    attrs = _INFO_ATTRS,
+    config_settings = _LINUX_ARM64_OPTIMIZED,
+    extra_target_under_test_aspects = [kt_native_cache_aspect],
+)
+cache_info_without_optimized_system_cache_test = analysistest.make(
+    _cache_info_test_impl,
+    attrs = _INFO_ATTRS,
+    config_settings = _LINUX_ARM64_WITHOUT_OPTIMIZED_SYSTEM_CACHE,
     extra_target_under_test_aspects = [kt_native_cache_aspect],
 )
 cache_info_off_test = analysistest.make(
@@ -412,6 +499,23 @@ def native_cache_test_suite(name):
         deps = [":cache_mid"],
     )
     kt_native_binary(
+        name = "cache_hello_opt_above_tagged",
+        srcs = ["testdata/main.kt"],
+        link_opts = ["-opt"],
+        tags = ["manual"],
+        deps = [":cache_above_tagged"],
+    )
+    kt_native_binary(
+        name = "cache_hello_opt_allow_first_names",
+        srcs = ["testdata/main.kt"],
+        link_opts = [
+            "-opt",
+            _DUPLICATED_UNIQUE_NAME_STRATEGY + "allow-first-with-warning",
+        ],
+        tags = ["manual"],
+        deps = [":cache_mid"],
+    )
+    kt_native_binary(
         name = "cache_hello_duplicate_warnings",
         srcs = ["testdata/main.kt"],
         link_opts = [_DUPLICATE_DECLARATIONS_LEVEL + "warning"],
@@ -454,6 +558,7 @@ def native_cache_test_suite(name):
     )
 
     mid_caches = ["cache_base.kncache", "cache_mid.kncache"]
+    mid_optimized_caches = ["cache_base.kncache_opt", "cache_mid.kncache_opt"]
     mid_klibs = ["cache_base.klib", "cache_mid.klib"]
 
     # Every linking rule reads the caches of the libraries of its deps, associates and exports.
@@ -491,9 +596,9 @@ def native_cache_test_suite(name):
     )
 
     # The test bundle of a library whose link reads caches strips dead code, also when the link
-    # reads the system cache alone. With -opt, with duplicate declarations as warnings, with klibs
-    # of one unique_name accepted, and without the build setting, it links as it does in a build
-    # without caches.
+    # reads the system cache alone. With -opt, unless the build has the caches of optimized code,
+    # with duplicate declarations as warnings, with klibs of one unique_name accepted, and without
+    # the build setting, it links as it does in a build without caches.
     cached_xctest_dead_strip_test(
         name = "cache_xctest_dead_strip_test",
         target_under_test = ":cache_mid_xctests",
@@ -509,6 +614,12 @@ def native_cache_test_suite(name):
     cached_xctest_dead_strip_test(
         name = "cache_xctest_opt_dead_strip_test",
         target_under_test = ":cache_mid_xctests_opt",
+        target_compatible_with = not_on_windows(),
+    )
+    xctest_dead_strip_with_optimized_caches_test(
+        name = "cache_xctest_optimized_opt_dead_strip_test",
+        target_under_test = ":cache_mid_xctests_opt",
+        reads_caches = True,
         target_compatible_with = not_on_windows(),
     )
     xctest_dead_strip_with_duplicate_warnings_test(
@@ -553,8 +664,8 @@ def native_cache_test_suite(name):
         target_compatible_with = not_on_windows(),
     )
 
-    # Without the build setting, with -opt, and for a konan target without a system cache, a link
-    # is the one of a build without caches.
+    # Without the build setting, with -opt and no caches of optimized code, and for a konan target
+    # without a system cache, a link is the one of a build without caches.
     uncached_link_test(
         name = "cache_off_link_test",
         target_under_test = ":cache_hello",
@@ -570,6 +681,66 @@ def native_cache_test_suite(name):
     uncached_link_without_system_cache_test(
         name = "cache_without_system_cache_link_test",
         target_under_test = ":cache_hello",
+        klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+
+    # With the build setting experimental_native_optimized_static_caches as well, a link with -opt
+    # reads the caches of optimized code of its libraries and of the distribution, and a link
+    # without it the caches it reads without the setting.
+    cached_link_with_optimized_caches_test(
+        name = "cache_optimized_opt_link_test",
+        target_under_test = ":cache_hello_opt",
+        caches = mid_optimized_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        optimized = True,
+        target_compatible_with = not_on_windows(),
+    )
+    cached_link_with_optimized_caches_test(
+        name = "cache_optimized_debug_link_test",
+        target_under_test = ":cache_hello",
+        caches = mid_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+    cached_link_with_optimized_caches_test(
+        name = "cache_optimized_opt_link_above_tagged_test",
+        target_under_test = ":cache_hello_opt_above_tagged",
+        caches = ["cache_base.kncache_opt"],
+        klibs = ["cache_above_tagged.klib", "cache_base.klib", "cache_tagged.klib"],
+        konan_target = "linux_arm64",
+        optimized = True,
+        target_compatible_with = not_on_windows(),
+    )
+
+    # A link with -opt that accepts two klibs of one unique_name reads no cache, like one without
+    # -opt. Neither does one for a konan target without a system cache of optimized code, whose
+    # link without -opt reads its caches, or one in a build with that setting alone.
+    uncached_link_with_optimized_caches_test(
+        name = "cache_optimized_opt_allow_first_names_link_test",
+        target_under_test = ":cache_hello_opt_allow_first_names",
+        klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+    uncached_link_without_optimized_system_cache_test(
+        name = "cache_without_optimized_system_cache_opt_link_test",
+        target_under_test = ":cache_hello_opt",
+        klibs = mid_klibs,
+        target_compatible_with = not_on_windows(),
+    )
+    cached_link_without_optimized_system_cache_test(
+        name = "cache_without_optimized_system_cache_debug_link_test",
+        target_under_test = ":cache_hello",
+        caches = mid_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+    uncached_link_with_optimized_caches_alone_test(
+        name = "cache_optimized_alone_opt_link_test",
+        target_under_test = ":cache_hello_opt",
         klibs = mid_klibs,
         target_compatible_with = not_on_windows(),
     )
@@ -676,6 +847,33 @@ def native_cache_test_suite(name):
         target_compatible_with = not_on_windows(),
     )
 
+    # With the build setting experimental_native_optimized_static_caches as well, a library with a
+    # cache has one of optimized code too, unless the distribution has no system cache of that
+    # code for the target.
+    cache_info_with_optimized_caches_test(
+        name = "cache_info_optimized_test",
+        target_under_test = ":cache_mid",
+        cached = True,
+        caches = mid_caches,
+        optimized_cached = True,
+        optimized_caches = mid_optimized_caches,
+        target_compatible_with = not_on_windows(),
+    )
+    cache_info_with_optimized_caches_test(
+        name = "cache_info_optimized_above_tagged_test",
+        target_under_test = ":cache_above_tagged",
+        caches = ["cache_base.kncache"],
+        optimized_caches = ["cache_base.kncache_opt"],
+        target_compatible_with = not_on_windows(),
+    )
+    cache_info_without_optimized_system_cache_test(
+        name = "cache_info_without_optimized_system_cache_test",
+        target_under_test = ":cache_mid",
+        cached = True,
+        caches = mid_caches,
+        target_compatible_with = not_on_windows(),
+    )
+
     # Nor has a klib of another konan target than the toolchain's, or of another rule.
     cache_info_test(
         name = "cache_info_of_another_target_test",
@@ -728,9 +926,12 @@ def native_cache_test_suite(name):
             ":cache_info_of_another_rule_test",
             ":cache_info_of_another_target_test",
             ":cache_info_off_test",
+            ":cache_info_optimized_above_tagged_test",
+            ":cache_info_optimized_test",
             ":cache_info_tagged_test",
             ":cache_info_test",
             ":cache_info_unstaged_test",
+            ":cache_info_without_optimized_system_cache_test",
             ":cache_info_without_system_cache_test",
             ":cache_info_without_toolchain_test",
             ":cache_link_above_tagged_test",
@@ -739,14 +940,22 @@ def native_cache_test_suite(name):
             ":cache_off_link_test",
             ":cache_off_xctest_dead_strip_test",
             ":cache_opt_link_test",
+            ":cache_optimized_alone_opt_link_test",
+            ":cache_optimized_debug_link_test",
+            ":cache_optimized_opt_allow_first_names_link_test",
+            ":cache_optimized_opt_link_above_tagged_test",
+            ":cache_optimized_opt_link_test",
             ":cache_test_link_test",
             ":cache_unstaged_link_fails_test",
+            ":cache_without_optimized_system_cache_debug_link_test",
+            ":cache_without_optimized_system_cache_opt_link_test",
             ":cache_without_system_cache_link_test",
             ":cache_xctest_allow_first_names_dead_strip_test",
             ":cache_xctest_dead_strip_test",
             ":cache_xctest_duplicate_warnings_dead_strip_test",
             ":cache_xctest_link_test",
             ":cache_xctest_opt_dead_strip_test",
+            ":cache_xctest_optimized_opt_dead_strip_test",
             ":cache_xctest_without_deps_dead_strip_test",
         ],
     )

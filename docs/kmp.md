@@ -459,7 +459,8 @@ of the linking rule itself.
   Linux targets; that of a Linux host was not tried. For a target without them the setting changes
   nothing: the link compiles every klib.
 - **Optimized links.** The caches are debug code, like those of the distribution. A link with
-  `-opt` in its `link_opts` reads no cache and compiles every klib.
+  `-opt` in its `link_opts` reads no cache and compiles every klib, unless the build has the
+  [caches of optimized code](#optimized-static-caches) as well.
 - **Duplicate declarations.** A cache has the code of its library, compiled against the klibs the
   library depends on. A link that fails on [duplicate declarations](#duplicate-declarations), as
   by default, finds each declaration in one klib, the one the caches were compiled against. A
@@ -488,9 +489,10 @@ of the linking rule itself.
   uses makes the bundle link the whole cache, whose other declarations refer to system libraries
   the bundle does not link, e.g. `libresolv`, and without the flag the link fails with undefined
   symbols (`_res_9_*`). With it, the linker drops the code that nothing refers to, in the whole
-  bundle: that of the Swift and Objective-C deps of the test too. A library that links with
-  `-opt`, tolerates duplicate declarations or accepts klibs of one `unique_name` reads no cache
-  and does not add the flag, and neither does any library with the setting off. A system library
+  bundle: that of the Swift and Objective-C deps of the test too. A library that tolerates
+  duplicate declarations, accepts klibs of one `unique_name` or links with `-opt` in a build
+  without the caches of optimized code reads no cache and does not add the flag, and neither does
+  any library with the setting off. A system library
   that a test does use is not found this way: it stays a dep or a `linkopts` of the
   `ios_unit_test`, as without caches.
 - **Size.** The outputs grow. In `examples/native` on a macOS arm64 host, `hello.kexe` grows from
@@ -502,6 +504,44 @@ of the linking rule itself.
 - **What compiles again.** The cache of a library compiles again after every edit to it, and the
   caches of its dependents when what they are built from changes: see
   [What stays cached](../CompileAvoidance.md#what-stays-cached) in the compilation avoidance docs.
+
+#### Optimized static caches
+
+With the build setting `experimental_native_optimized_static_caches` next to
+`experimental_native_static_caches`, a link with `-opt` in its `link_opts` reads caches too. It is
+off by default, and does nothing without the other setting:
+
+```
+build --@rules_kotlin//kotlin/settings:experimental_native_static_caches=true
+build --@rules_kotlin//kotlin/settings:experimental_native_optimized_static_caches=true
+```
+
+Each library with a static cache then gets a second action, which compiles its klib into
+`<name>.kncache_opt`: its optimized code. The action runs only for a link with `-opt`, which takes
+the code of its libraries from those caches and that of the standard library and the platform
+libraries from the caches of optimized code of the distribution
+(`klib/cache/<target>-optSTATIC-system`). A link without `-opt` reads the caches it reads without
+the setting, and what the sections above say of a link that reads caches holds for both kinds.
+
+- **The trade.** A link with `-opt` that compiles every klib compiles and optimizes all of them
+  together. One that reads caches takes the code of each cached library as that library was
+  compiled on its own, and gives up the optimizations of the program as a whole across those
+  libraries: the binary is larger and can be slower. Kotlin/Native keeps the caches of optimized
+  binaries off by default for this reason (its binary option `enableReleaseBinaryCache`, which
+  the rules pass to these links and cache actions; see
+  [Enable caches for release binaries](https://kotlinlang.org/docs/native-improving-compilation-time.html#enable-caches-for-release-binaries)).
+  So turn the setting on where the time of an optimized link matters more than its output, and
+  leave it off for the binaries you ship.
+- **Measured.** In `examples/native` on a macOS arm64 host, in two runs of each, the link of
+  `hello_release` took 7 to 8 seconds without the caches and 2 seconds with them, after 2 seconds
+  for each of the two caches, and `hello_release.kexe` grew from 0.56 MB to 0.84 MB. The speed of
+  the programs was not compared.
+- **Konan targets.** A konan target has them when the distribution of the exec host has the
+  caches of optimized code of its libraries. That of a macOS arm64 host has them for the targets
+  it has debug caches for; that of a Linux host was not tried. For a target without them, a link
+  with `-opt` compiles every klib.
+- **Test bundles.** A `kt_native_xctest_library` that links with `-opt` then reads caches, and
+  adds `-Wl,-dead_strip` to the link of its test bundle like one without `-opt`.
 
 ### Duplicate declarations
 
@@ -1522,6 +1562,7 @@ in `.bazelrc` as `--@rules_kotlin//kotlin/settings:<name>=<value>`:
 | `experimental_native_build_tools_api` | `true`  | klib compilations run through the Kotlin Build Tools API; `false` runs the konanc command line. See [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api).                                           |
 | `experimental_native_header_klibs`    | `false` | Each `kt_native_library` also writes a header klib, which the compilations of its dependents read instead of its klib. See [Kotlin/Native](../CompileAvoidance.md#kotlinnative) in the compilation avoidance docs.   |
 | `experimental_native_static_caches`   | `false` | The libraries below a Kotlin/Native link compile into static caches, which the link reads instead of compiling their klibs again. See [Static caches](#static-caches).                                               |
+| `experimental_native_optimized_static_caches` | `false` | With `experimental_native_static_caches`, the libraries below a link with `-opt` also compile into static caches of optimized code, which that link reads; it then does not optimize across them. See [Optimized static caches](#optimized-static-caches). |
 | `experimental_native_duplicate_declarations` | `error` | Kotlin/Native links fail when konanc reports duplicate top-level declarations; set `warning` to keep the warning. See [Duplicate declarations](#duplicate-declarations). |
 | `kotlin_platform_type`                | `jvm`   | Not for the command line: the Kotlin/Native rules set it to `native` for themselves and their deps, and aliases select on it. See [The Kotlin platform type](kmp_dependencies.md#the-kotlin-platform-type).           |
 
@@ -1607,7 +1648,8 @@ the libraries that depend on it: see [Static caches](#static-caches).
   Kotlin/Native, libraries write header klibs with the build setting
   `experimental_native_header_klibs`, and a Kotlin/Native link still reruns after every edit to a
   klib it links; with `experimental_native_static_caches` it then reads the
-  [static caches](#static-caches) of the libraries, where the konan target has them. See
+  [static caches](#static-caches) of the libraries, where the konan target has them, and a link
+  with `-opt` only with `experimental_native_optimized_static_caches` as well. See
   [Kotlin Multiplatform](../CompileAvoidance.md#kotlin-multiplatform) in the compilation avoidance
   docs.
 
@@ -1615,7 +1657,7 @@ the libraries that depend on it: see [Static caches](#static-caches).
 
 | Example                                   | Shows                                                                                                                                                                                       | Hosts                                                                         |
 |-------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------|
-| [`examples/native`](../examples/native)   | klibs for the host and for every konan target, an executable run end to end, tests, one of them reading a file of its `data`, Linux executables linked for both Linux targets, a framework per Apple target, and a `label_flag` implementation swap in `variants`. | Linux x86_64 and macOS arm64, the Apple targets on macOS only. |
+| [`examples/native`](../examples/native)   | klibs for the host and for every konan target, an executable and an optimized one run end to end, tests, one of them reading a file of its `data`, Linux executables linked for both Linux targets, a framework per Apple target, and a `label_flag` implementation swap in `variants`. | Linux x86_64 and macOS arm64, the Apple targets on macOS only. |
 | [`examples/kmp`](../examples/kmp)         | A `kt_multiplatform_library` for the JVM, Android, the Apple and the Linux targets, with sources of the groups `apple` and `linux` and Gradle's `nonAndroidMain` as the alias `non_android`; a `kt_multiplatform_test` whose common test runs on the JVM, as an Android local test and on the konan target of the host, JVM and native tests that depend on `//shared`, `kotlinx-coroutines-core` from `kmp_maven`, and kotlin-inject components generated by KSP for the JVM, Android and Apple sources. | Linux x86_64 and macOS arm64, the Apple klibs on macOS only; the Bazel of `.bazelversion`. |
 | [`examples/kmp_app`](../examples/kmp_app) | An Android app and an iOS app that share one `kt_multiplatform_library`, laid out like the project of the Kotlin Multiplatform wizard, and a `kt_multiplatform_test` that runs its common tests on the JVM, as an Android local test and, through rules_apple's `ios_unit_test`, in the iOS simulator. | macOS arm64 builds both apps and runs every test, Linux x86_64 builds the Android app and runs the JVM and Android tests; the Bazel of `.bazelversion`. |
 

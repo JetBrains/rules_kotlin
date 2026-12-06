@@ -90,13 +90,27 @@ bool_flag(
 # A kt_native_library or kt_klib_import below a Kotlin/Native link also compiles into a static cache,
 # its native code, and the link reads the caches instead of compiling every klib again. Only a konan
 # target whose distribution has a cache of the standard library has them, and only a link without
-# -opt in its link_opts that fails on duplicate declarations (see
-# experimental_native_duplicate_declarations) and on two klibs of one unique_name, as by default: a
-# link whose link_opts accept them with -Xklib-duplicated-unique-name-strategy reads no cache. The
-# tag kt_native_static_cache_incompatible turns it off for one library, and so for the libraries
-# that depend on it.
+# -opt in its link_opts (see experimental_native_optimized_static_caches) that fails on duplicate
+# declarations (see experimental_native_duplicate_declarations) and on two klibs of one unique_name,
+# as by default: a link whose link_opts accept them with -Xklib-duplicated-unique-name-strategy
+# reads no cache. The tag kt_native_static_cache_incompatible turns it off for one library, and so
+# for the libraries that depend on it.
 bool_flag(
     name = "experimental_native_static_caches",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+# --@rules_kotlin//kotlin/settings:experimental_native_optimized_static_caches=True
+# With experimental_native_static_caches, a library with a static cache also compiles into one of
+# optimized code, in an action that runs below a link with -opt in its link_opts only, and such a
+# link reads those caches instead of compiling every klib. It then does not optimize across the
+# libraries it takes from caches, so its binary is larger and can be slower: Kotlin/Native itself
+# keeps the caches of optimized binaries off by default for that. Without
+# experimental_native_static_caches the setting does nothing, and neither does it for a konan
+# target whose distribution has no cache of optimized code of the standard library.
+bool_flag(
+    name = "experimental_native_optimized_static_caches",
     build_setting_default = False,
     visibility = ["//visibility:public"],
 )

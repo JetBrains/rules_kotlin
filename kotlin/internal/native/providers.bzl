@@ -18,5 +18,8 @@ KtNativeCacheInfo = provider(
         "abi_caches": "(depset[File]) The ABI trees of the caches of `caches`: each cache without its code, which the cache action of a dependent reads.",
         "cached": "(bool) Whether the target has a cache. A library has one only if every library it depends on has one.",
         "caches": "(depset[File]) The cache trees of the target, if it has one, and of its deps and exports, transitively: what a link of it reads.",
+        "optimized_abi_caches": "(depset[File]) The ABI trees of the caches of `optimized_caches`.",
+        "optimized_cached": "(bool) Whether the target also has a cache of optimized code (see the build setting experimental_native_optimized_static_caches). A library has one only if it has a cache and every library it depends on has an optimized one.",
+        "optimized_caches": "(depset[File]) The trees of the caches of optimized code of the target, if it has one, and of its deps and exports, transitively: what a link of it with `-opt` reads.",
     },
 )
