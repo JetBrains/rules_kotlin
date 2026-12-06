@@ -1,6 +1,6 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `1e3ebc85` (2026-12-06). It covers 60 commits, from `09145518` to `1e3ebc85`, on top of upstream master `239007ef`
+Snapshot: `c8e8cb6e` (2026-12-06). It covers 62 commits, from `09145518` to `c8e8cb6e`, on top of upstream master `239007ef`
 ("Add Kover code coverage support (#1831)"). Together they touch 329 files: 277 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
@@ -355,6 +355,8 @@ upgrade script.
       sorting, per-binary exclude attribute or rules_kotlin transition rule is added.
     - A link at another level than `error` still read static caches, and the hint and the docs said that caches can
       change which implementation runs; `50d37764` ended both.
+    - The hint, "Conflicting libraries" and the Gradle table sent a user to `substitutions` to select or force a
+      version, which the resolver rejects; `c8e8cb6e` corrected them.
 55. `d30e5036` Record the duplicate declaration link guard in the branch map
     - This map up to `77f6d27e`, covering `e9f1bf1e` and `77f6d27e`.
 56. `a16db5c5` Require the Kotlin/Native Build Tools API and pin Kotlin/Native 2.5.20-dev-7220 alone
@@ -434,6 +436,29 @@ upgrade script.
     - `docs/kmp.md`, the docstrings of `link_opts` and `kt_native_xctest_library`, `docs/kotlin.md` (regenerated), the
       comments of the two settings, and the duplicate-declarations line of `CHANGELOG.md`.
     - The commit is unsigned and has no co-author trailer: the `commit-msg` hook of the user strips the trailer.
+61. `cd3eb956` Record the static cache condition for duplicate unique_name links in the branch map
+    - This map up to `1e3ebc85`.
+62. `c8e8cb6e` Append a hint with remedies that work to konanc's report of two klibs of one unique_name
+    - Revises the hint and the docs of `77f6d27e`, the `substitutions` texts of `e0f1b4c7`, and ends the raw konanc
+      error that `1e3ebc85` left out. When an action reports `The same 'unique_name=<name>' found in more than one
+      library`, at any severity, `KonanLauncher` prints `DUPLICATE_UNIQUE_NAMES_HINT` once after the tool output,
+      before the hint for duplicate declarations when a link reports both. The exit code is unchanged.
+    - The hint names: one klib of a name per link; one `kmp_maven.install` per link, also for the same version; the
+      higher version among the `artifacts`; `substitutions` replaces a library by another library; distinct
+      `module_name` values or a `label_flag`; the konanc option chooses no version and turns the static caches of the
+      link off. `DUPLICATE_DECLARATIONS_HINT` keeps `excluded_artifacts` and `substitutions` for two libraries that
+      declare the same, and has no "version".
+    - `withRelativeErr` gives the tool the stream it reads: the klib compilation of the Build Tools API reports through
+      the logger of `BtapiKlibCompiler`, not `System.err`, and now writes to that stream. `BtapiKlibCompiler.kt` is
+      unchanged.
+    - `KonanLauncherTest` (both ways of a report, once, exit code, both hints on one link, the remedies) and
+      `NativeDuplicateDeclarationsTest.kt` (package `names`: one report and one hint in the failing compilation of
+      `//names:app` and in the failing link of `//names:strict_link`, which also has the declarations hint once).
+    - `docs/kmp_dependencies.md` (`substitutions` row, "Conflicting libraries" in three cases, the `kotlin-stdlib`
+      limitation), `docs/kmp.md` ("Module names", "Duplicate declarations", the `resolutionStrategy.force` row, the
+      limitations), the doc of `substitutions` in `kmp_maven.bzl`, and the duplicate-declarations line of
+      `CHANGELOG.md`. `docs/kotlin.md` does not document the extension.
+    - The commit is unsigned and has no co-author trailer, like `1e3ebc85`.
 
 ## Current public surface
 
@@ -642,7 +667,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 - No entry-point attribute: use `link_opts = ["-e", "pkg.main"]`. `opts`/`link_opts` are konanc options, so a linker
   argument goes through `-linker-option`.
 - `transitive_exports = True` stays the default for frameworks (Bazel `exports` are transitive).
-- No analysis check for duplicate klib `unique_name` values: konanc reports both files.
+- No analysis check for duplicate klib `unique_name` values: konanc reports both files, and since `c8e8cb6e` the
+  launcher follows the report with a hint (see the group of `c8e8cb6e` below for the evidence).
 - KSP actions keep the default shell env, the declared `generated` outputs and `-Xmx2g`. Only the KSP release the rules
   pin is supported.
 - `select()` is rejected in the lists of the macro. Konan target names are snake_case (`ios_arm64`).
@@ -756,6 +782,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     `exclude` or `substitutions` attribute: it would skew compilation and caches.
   - First-party duplicates follow the one-version rule; Maven conflicts are resolved in `kmp_maven.install`; intentional
     per-binary first-party variants use a user-defined `label_flag` transition, not a rules_kotlin wrapper rule.
+    Since `c8e8cb6e` the texts say how: `excluded_artifacts` or `substitutions` for two libraries that declare the
+    same, the higher version among the `artifacts` for two versions of one library, and one install per link.
 - Static caches of a link that tolerates duplicates (`50d37764`):
   - Only a link that fails on duplicate declarations reads caches. The klibs of a cache action are among those of the
     link above it, so without a duplicate among the klibs of the link each declaration has one klib, and a cache and
@@ -784,6 +812,23 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - Any value other than `deny` counts: konanc does not say which of two occurrences it follows, and
     `allow-all-with-warning` links every klib of a name.
   - A default link and a `deny` link keep their caches.
+- Two klibs of one `unique_name`, and two `kmp_maven` installs (`c8e8cb6e`):
+  - konanc is the check, with a launcher hint after it, not an analysis check. Analysis does not know the
+    `unique_name` of a `kt_klib_import`, and Maven coordinates approximate it only. The failure is guaranteed at
+    execution: in the experiment (`../kn-library-versions-experiment`) `//app:native_two_hubs` (`foo` 1.0.0 and 2.0.0)
+    and `//app:native_same_version_two_hubs` (the byte-identical `foo` 2.0.0 of two installs) fail in the compilation
+    of the sources of the binary, with caches on and off, and each shows the hint once.
+  - The JVM half is not checked: `//app:jvm_two_hubs` of the experiment (its record of `311987ab`, not run again)
+    builds with both jars on the class path and fails with `NoSuchMethodError` at run time, depending on the order of
+    the `deps`. A check belongs to the upstream JVM rules, whose defaults the branch keeps; the docs say so.
+  - One `kmp_maven.install` per link, not klib repositories shared by the installs that resolve the same file: the
+    imports stay per install, so a link would still get two caches of one name, and installs that agree on a version
+    today break on the next bump of one of them.
+  - The hint is tied to a line of the tool output, like the one for duplicate declarations, and follows a warning as
+    well as an error. One stream carries what konanc prints and what the Build Tools API logger reports, so it is
+    printed once per action.
+  - No Starlark check of a substitution of a library by a version of itself: the resolver rejects it with a message
+    that names the reason. No text says that `substitutions` selects or forces a version.
 - Kotlin/Native releases (`a16db5c5`):
   - `experimental_native_build_tools_api=false` and the konanc klib compilation it selects stay: a tested opt-out of
     the in-process compilation (`NativeCompilationModesTest`), not version compatibility. A release needs the runtime
@@ -925,6 +970,19 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     experiment showed, and konanc does not document it. `allow-all-with-warning` links both versions (finding 7).
   - Verified on macOS arm64 with the pinned compiler, against the lease; no Linux host.
   - The commit is unsigned and has no co-author trailer, like `50d37764`.
+- Two klibs of one `unique_name`, and two `kmp_maven` installs (`c8e8cb6e`):
+  - Nothing forces or lowers a version of a library, and `kmp_maven` is silent when the `artifacts` name two versions
+    of one (rules_jvm_external warns): both belong to bazel-kmp-resolver. Probed against the tree of `c8e8cb6e`:
+    `kotlinx-coroutines-core:1.10.2` resolves `kotlin-stdlib` to 2.1.0, to 2.4.21 with `kotlin-stdlib:2.4.21` among the
+    `artifacts`, and still to 2.1.0 with `kotlin-stdlib:2.0.0` there; a substitution of `kotlin-stdlib` by its 2.4.21
+    fails the resolution.
+  - Two installs cannot meet in one Kotlin/Native link, also when they resolve the same version, and two versions on a
+    JVM or Android class path stay unreported.
+  - The hint matches the wording of konanc 2.5.20-dev-7220, `The same 'unique_name=...' found in more than one
+    library`. With another wording the hint is lost and the error stays the raw one; `NativeDuplicateDeclarationsTest`
+    fails then.
+  - Verified on macOS arm64 with the pinned compiler, against the lease; no Linux host.
+  - The commit is unsigned and has no co-author trailer, like `1e3ebc85`.
 - The skill is tracked since `42b1225c`, but `SKILL.md` and `delivery.md` still call it local, `SKILL.md` says never to
   commit it, and `scope.sh delivery` only flags files under `.junie/`. A commit that updates this map cannot list itself
   in the ledger, so `scope.sh` marks it with `*`.
