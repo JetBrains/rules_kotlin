@@ -35,7 +35,7 @@ use_repo(kmp_maven, "kmp_maven")
 | `artifacts`     | The Maven coordinates, `group:artifact:version`.                                                                                                                                                             |
 | `repositories`  | The Maven repositories, in the order the artifacts are looked up in; `https://repo1.maven.org/maven2` by default. Add `https://dl.google.com/dl/android/maven2` for AndroidX libraries.                        |
 | `platforms`     | The platforms to resolve the artifacts for: `jvm`, `android` and the konan targets of `@rules_kotlin//kotlin/native/platforms` (`ios_arm64`, `ios_simulator_arm64`, `linux_arm64`, `linux_x64`, `macos_arm64`); all of them by default. |
-| `substitutions` | Versions forced in the resolution, `group:artifact=group:artifact:version`.                                                                                                                                  |
+| `substitutions` | Libraries resolved in place of other libraries, `group:artifact=group:artifact:version`: the second library, with its own dependencies, replaces the first wherever the graph asks for it. It forces no version: the resolver rejects a substitution of a library by a version of itself. A version is raised among the `artifacts`: see [conflicting libraries](#conflicting-libraries). |
 | `extra_dependencies` | Dependencies the published metadata of a library omits, `{"group:artifact": ["group:artifact", ...]}`. Each is a dep of every variant of the library, for its platform, as the dependencies of the metadata are, and must be a resolved library (an artifact of the install or a dependency of one). The dexing of an `android_binary` desugars each library against its own dependencies and fails on a type they lack, e.g. a Compose type used by a Markdown renderer that does not declare Compose. |
 | `excluded_artifacts` | Resolved libraries the hub leaves out, `group:artifact` each, as the `exclude` of a Gradle configuration: the library has no targets and the variants of the other libraries have no dep on it. E.g. `net.java.dev.jna:jna-jpms`, which the natives of vlcj depend on and which carries the packages of the `jna` other libraries depend on: shipping both leaves the winner to the classpath order. Not an input of the resolver, like `extra_dependencies`; the library must be a resolved one. |
 | `ignore_published_checksums` | Libraries whose artifacts do not match the checksums their repository publishes, `group:artifact:version` of the exact library (the platform-specific variant of a KMP library, e.g. `me.tatarka.inject:kotlin-inject-runtime-iosarm64:0.9.0`, not its umbrella). The resolver ignores the mismatch of these libraries only, and records the sha256 of the content it downloads as the integrity of their artifacts, which Bazel verifies every download against. Every other library keeps failing on a mismatch. |
@@ -320,16 +320,48 @@ the analysis, as for `kt_native_library`.
 
 ## Conflicting libraries
 
-When two Maven klibs bring the same declarations, do not rely on Kotlin/Native link order to choose
-the implementation. Resolve the graph in the root module's `kmp_maven.install`: use
-`excluded_artifacts` to remove an unwanted library, or `substitutions` to select the version or
-artifact that should remain. The attributes and their formats are described in
-[Declaring the dependencies](#declaring-the-dependencies).
+Two conflicts look alike and have different remedies. The attributes and their formats are
+described in [Declaring the dependencies](#declaring-the-dependencies).
+
+**Two libraries with the same declarations.** When two Maven klibs of different libraries bring the
+same declarations, do not rely on Kotlin/Native link order to choose the implementation: a link
+fails on them by default (see [duplicate declarations](kmp.md#duplicate-declarations)). Resolve the
+graph in the root module's `kmp_maven.install`: use `excluded_artifacts` to leave an unwanted
+library out, or `substitutions` to replace it by the library that should remain.
+
+**Two versions of one library.** An install resolves each library to one version, the highest one
+its graph asks for, as Gradle does, and reports nothing when the `artifacts` name two.
+
+- To raise a version, list the higher one among the `artifacts`: with
+  `org.jetbrains.kotlin:kotlin-stdlib:2.4.21` next to `kotlinx-coroutines-core:1.10.2`, the install
+  resolves `kotlin-stdlib` to 2.4.21 instead of 2.1.0. A lower version among the `artifacts` changes
+  nothing, and nothing forces one.
+- `substitutions` chooses no version. The resolver rejects `g:a=g:a:<version>`: `substitutes a
+  library by another version of itself, which is not supported`.
+- First-party sources compile against the version the install resolves, and fail to compile on a
+  declaration that only a lower one has. A published library compiled against a lower version
+  gets the higher one too, as with Gradle, and a declaration it calls that only the lower version
+  has fails when the program calls it: `NoSuchMethodError` on the JVM, `IrLinkageError` on
+  Kotlin/Native. No build step reports that.
+
+**Two installs.** Each install is resolved on its own and imports its libraries into repositories
+of its own, so two installs can resolve one library to two versions, and import the same version
+twice. Their libraries cannot meet in one Kotlin/Native link: two klibs of one library have one
+`unique_name`, and konanc fails with `The same 'unique_name=<name>' found in more than one
+library` in the first compilation or link that gets both, also when both installs resolved the
+same version of it. Take every library of a link, through all of its deps, from one install. The
+launcher of the Kotlin/Native actions names these remedies after the error; the konanc option that
+error names is none of them (see [Options, data and inputs](kmp.md#options-data-and-inputs)).
+
+The class path of a JVM or Android target is not checked. A target above two installs builds with
+the jars of both versions on it, the classes of the library come from the jar that is first in
+the order of the `deps`, and a call of a declaration that only the other version has fails at run
+time with `NoSuchMethodError`. One `kt_multiplatform_library` graph can so build for the JVM and
+fail for Kotlin/Native.
 
 If binaries intentionally need different Maven graphs, declare a second named `kmp_maven.install`
-and use the aliases from the appropriate hub in each binary's dependency graph. Each install is
-resolved independently; keep the two graphs separate so their conflicting artifacts do not meet
-in one link. For first-party libraries, use the `label_flag` pattern in the
+and use the aliases of one hub in the whole dependency graph of each binary. For first-party
+libraries, use the `label_flag` pattern in the
 [duplicate declarations guide](kmp.md#duplicate-declarations) instead.
 
 ## Limitations
@@ -354,8 +386,9 @@ in one link. For first-party libraries, use the `label_flag` pattern in the
   transition a Kotlin/Native target, e.g. `//shared:shared_native`, rather than an alias.
 - The JVM variants depend on the resolved `kotlin-stdlib` jar (2.1.0 for
   `kotlinx-coroutines-core:1.10.2`) next to the standard library of the Kotlin toolchain, as with
-  `rules_jvm_external`; a substitution aligns it, e.g.
-  `org.jetbrains.kotlin:kotlin-stdlib=org.jetbrains.kotlin:kotlin-stdlib:2.4.21`.
+  `rules_jvm_external`; the version of the toolchain among the `artifacts` of the install, e.g.
+  `org.jetbrains.kotlin:kotlin-stdlib:2.4.21`, raises it to that one (see
+  [conflicting libraries](#conflicting-libraries)).
 - The klibs of Maven libraries are built by the Kotlin release of each library, which the Kotlin/Native
   compiler of the toolchain must be able to read.
 - A resolution fails with `Hashes do not match` on a library published with checksums its files do

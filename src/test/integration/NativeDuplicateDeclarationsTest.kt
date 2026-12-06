@@ -23,6 +23,7 @@ import kotlin.io.path.writeText
  * have, and `lib1` and `lib2` are each compiled against one of them. konanc fails on the two klibs
  * of one `unique_name` unless an option accepts them, and finds a static cache by that name: a
  * link with the option must read no cache either, or it runs the other `foo` than without caches.
+ * The launcher follows the failure with its hint for such klibs, once per action that reports them.
  */
 class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
   @Test
@@ -440,19 +441,55 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
     fun assertUniqueNameFailure(
       context: String,
       result: Result<ProcessResult>,
-    ) {
+    ): String {
       val log = failureOutput(result, context)
       assertTrue("$context: unique_name error: $log", UNIQUE_NAME_ERROR in log)
+      return log
     }
 
     // By default konanc fails on two klibs of one unique_name, with caches and without: in the
-    // compilation of the sources of the binary, and in a link whose compilation accepted them.
+    // compilation of the sources of the binary, which the Build Tools API reports, and in a link
+    // whose compilation accepted them, which konanc reports. The launcher appends its hint for
+    // the klibs once to an action that reports them, also as the warning of the compilation that
+    // accepted them. The compilation compares no declaration. The link reports the one both klibs
+    // have as well, so the hint for duplicate declarations follows there, once.
+    val failedActions =
+      mapOf(
+        "//names:app" to ("Compiling Kotlin/Native sources of //names:app" to 0),
+        "//names:strict_link" to ("Linking Kotlin/Native binary //names:strict_link" to 1),
+      )
     for (caches in listOf(emptyList(), listOf(cachesSetting))) {
       val mode = if (caches.isEmpty()) "without static caches" else "with static caches"
-      for (target in listOf("//names:app", "//names:strict_link")) {
-        assertUniqueNameFailure(
-          "$target $mode",
-          bazel("build", *baseFlags.toTypedArray(), *caches.toTypedArray(), target),
+      for ((target, failedAction) in failedActions) {
+        val (progressMessage, declarationReports) = failedAction
+        val context = "$target $mode"
+        val log =
+          assertUniqueNameFailure(
+            context,
+            bazel("build", *baseFlags.toTypedArray(), *caches.toTypedArray(), target),
+          )
+
+        fun count(
+          text: String,
+          output: String,
+        ) = output.split(text).size - 1
+        assertEquals(
+          "$context: a hint per action that reports the klibs: $log",
+          count(UNIQUE_NAME_ERROR, log),
+          count(UNIQUE_NAME_HINT, log),
+        )
+        val failure = log.substringAfter("$progressMessage ($hostTarget) failed", "")
+        assertEquals("$context: reports of the failure: $log", 1, count(UNIQUE_NAME_ERROR, failure))
+        assertEquals("$context: hints of the failure: $log", 1, count(UNIQUE_NAME_HINT, failure))
+        assertEquals(
+          "$context: duplicate declarations reports: $log",
+          declarationReports,
+          duplicatePattern.findAll(failure).count(),
+        )
+        assertEquals(
+          "$context: duplicate declarations hints: $log",
+          declarationReports,
+          count(hint, failure),
         )
       }
     }
@@ -636,5 +673,6 @@ class NativeDuplicateDeclarationsTest : BazelIntegrationTestBase() {
     private const val CACHE_DIRECTORY = "-Xcache-directory="
     private const val UNIQUE_NAME_ERROR =
       "The same 'unique_name=foo' found in more than one library"
+    private const val UNIQUE_NAME_HINT = "konan_launcher: Two klibs of one unique_name"
   }
 }

@@ -286,14 +286,19 @@ kt_native_test(
   klib. No analysis check finds two klibs with one name among the deps of a target, e.g. two
   imports of one library or two versions of it: konanc fails with `The same 'unique_name=<name>'
   found in more than one library`, naming both files, in the first compilation or link that gets
-  both. Give each link one klib of a name. The option that error names,
+  both, and the launcher of the action adds a `konan_launcher:` hint with the remedies. Give each
+  link one klib of a name: distinct `module_name` values for first-party libraries, or a
+  [`label_flag`](#duplicate-declarations) for one that a binary selects, and one
+  `kmp_maven.install` per link for Maven libraries (see
+  [conflicting libraries](kmp_dependencies.md#conflicting-libraries)). The option that error names,
   `-Xklib-duplicated-unique-name-strategy`, makes konanc accept them where it is set: in the `opts`
   of each target that compiles against both klibs, and in the `link_opts` of the link. It chooses
-  no version. With `allow-first-with-warning` konanc keeps one of the klibs for every library of
-  the link and drops the others. Where it was tried, it kept the one that came first among the
-  `deps`, and konanc promises no order. With `allow-all` or `allow-all-with-warning` the link has
-  them all: see [duplicate declarations](#duplicate-declarations). A link with a strategy other
-  than `deny` in its `link_opts` reads no [static cache](#static-caches).
+  no version, and where konanc then reports the klibs as a warning, the hint follows that too.
+  With `allow-first-with-warning` konanc keeps one of the klibs for every library of the link and
+  drops the others. Where it was tried, it kept the one that came first among the `deps`, and
+  konanc promises no order. With `allow-all` or `allow-all-with-warning` the link has them all:
+  see [duplicate declarations](#duplicate-declarations). A link with a strategy other than `deny`
+  in its `link_opts` reads no [static cache](#static-caches).
 
 ### Frameworks and the `framework_files` output group
 
@@ -508,8 +513,10 @@ links, including ones whose Maven dependencies overlap.
 
 For first-party libraries, follow the one-version rule: remove the redundant dependency from the
 shared closure or restructure the targets so that the competing klibs do not meet in one link. For
-Maven libraries, resolve the graph in `kmp_maven.install` with `excluded_artifacts` or
-`substitutions`; see [conflicting libraries](kmp_dependencies.md#conflicting-libraries).
+two Maven libraries that declare the same, leave one out of the graph of `kmp_maven.install` with
+`excluded_artifacts`, or replace it by the other with `substitutions`. Neither chooses between two
+versions of one library, which is another conflict with other remedies; see
+[conflicting libraries](kmp_dependencies.md#conflicting-libraries).
 
 When two binaries intentionally need different first-party implementations, make the dependency
 selectable with a `label_flag` and transition only the binary that needs the alternate value:
@@ -556,9 +563,15 @@ the pinned default, reports these duplicates; the guard was not tried with anoth
 Because the setting promotes `IR_LINKER_WARNING`, other diagnostics in that category can also make
 a link fail.
 
-Two versions of one library are two klibs of one `unique_name`, and konanc fails on those before it
-compares a declaration, with `The same 'unique_name=<name>' found in more than one library`, at
-either value of the setting. The remedy is the one above: one version in the closure of the link.
+Two versions of one library are two klibs of one `unique_name`, and konanc fails on those with
+`The same 'unique_name=<name>' found in more than one library`, at either value of the setting: in
+the first compilation that gets both, which compares no declaration, or in the link, which reports
+the declarations both klibs have as well. The remedy is one version in the closure of the link:
+for Maven libraries, every library of the link from one `kmp_maven.install`, with the higher
+version among its `artifacts` to raise one (see
+[conflicting libraries](kmp_dependencies.md#conflicting-libraries)). The launcher names these
+remedies after the error in a hint of its own. Where the link reports the shared declarations too,
+the hint for duplicate declarations follows it, and one klib of the name resolves both.
 The konanc option `-Xklib-duplicated-unique-name-strategy` (see
 [Options, data and inputs](#options-data-and-inputs)) does not choose one:
 
@@ -1280,8 +1293,8 @@ the libraries of a `kt_multiplatform_library`, and no generated `.srcjar` is sup
 | A source set outside the default hierarchy, e.g. `nonAndroidMain`, and its `dependsOn`               | An alias of the platforms compiling it, e.g. `aliases = {"non_android": [...]}`, with its lists, `srcs_non_android` and `deps_non_android`: the fragment `non_android` |
 | `commonMain.dependencies { implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2") }` | `kmp_maven.install(artifacts = [...])` in `MODULE.bazel`, and `"@kmp_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core"` in the `deps` of the macro; those of `iosMain.dependencies` in `deps_ios` |
 | `exclude(group = "g", module = "a")` on a transitive Maven dependency                             | `excluded_artifacts = ["g:a"]` in `kmp_maven.install`; first-party `kt_native_library` deps have no link-time exclude |
-| `resolutionStrategy.force("g:a:1.2.3")`                                                           | `substitutions = ["g:a=g:a:1.2.3"]` in `kmp_maven.install` |
-| `dependencySubstitution { substitute(module("g:a")).using(module("g:b:1.2.3")) }`               | `substitutions = ["g:a=g:b:1.2.3"]`; use a second named install when binaries need separate Maven graphs |
+| `resolutionStrategy.force("g:a:1.2.3")`                                                           | No counterpart: `kmp_maven.install` forces no version, and rejects `substitutions = ["g:a=g:a:1.2.3"]`. It resolves `g:a` to the highest version its graph asks for, so `"g:a:1.2.3"` among the `artifacts` raises a lower one, and nothing lowers a higher one |
+| `dependencySubstitution { substitute(module("g:a")).using(module("g:b:1.2.3")) }`               | `substitutions = ["g:a=g:b:1.2.3"]`; use a second named install when binaries need separate Maven graphs, which cannot meet in one Kotlin/Native link |
 | A first-party implementation selected per binary                                                  | A `label_flag` with a user-defined transition on a wrapper rule; see [`examples/native/variants`](../examples/native/variants) |
 | `binaries.framework { baseName = "Shared"; isStatic = true }`                                        | `kt_native_framework(name = "Shared", exports = ["//shared"], transitive_exports = False)`; a library of an `export(...)` in the block is one more label in `exports` |
 | The Xcode build phase that embeds the framework (`embedAndSignAppleFrameworkForXcode`)               | `filegroup(output_group = "framework_files")`, `apple_static_framework_import` and `ios_application`; or a build phase of the Xcode project that runs `bazel build` (see [The iOS app](#the-ios-app)) |
@@ -1561,7 +1574,9 @@ the libraries that depend on it: see [Static caches](#static-caches).
   reset them. Bazel 9 resets both for every tool. Give such a tool the JVM variant by its own label,
   e.g. `//shared:shared_jvm` or `@kmp_maven//:<lib>.jvm`.
 - konanc, not the analysis, finds two klibs with the same `unique_name` among the deps of a target
-  (see [Options, data and inputs](#options-data-and-inputs)).
+  (see [Options, data and inputs](#options-data-and-inputs)), such as one library from two
+  `kmp_maven.install` hubs. Nothing finds two versions of a library on the class path of a JVM or
+  Android target (see [conflicting libraries](kmp_dependencies.md#conflicting-libraries)).
 - The duplicate declaration guard depends on Kotlin/Native reporting `IR_LINKER_WARNING`, as the
   pinned 2.5.20-dev-7220 does. Promoting this warning category can also fail
   links that produce another `IR_LINKER_WARNING` (see [Duplicate declarations](#duplicate-declarations)).
@@ -1584,7 +1599,8 @@ the libraries that depend on it: see [Static caches](#static-caches).
   their own: see [Limitations of the fragments](#limitations-of-the-fragments).
 - The JVM and Android variants of Maven libraries bring the `kotlin-stdlib` jar `kmp_maven` resolved
   next to the standard library of the Kotlin toolchain. The dexing of `android_binary` tolerates the
-  duplicate classes; a substitution of `kmp_maven.install` aligns the versions (see the
+  duplicate classes; the `kotlin-stdlib` of the toolchain among the `artifacts` of
+  `kmp_maven.install` raises the resolved one to it (see the
   [limitations of the dependencies](kmp_dependencies.md#limitations)).
 - Compilation avoidance is experimental and off by default on every platform. On the JVM and Android,
   libraries emit ABI jars when the Kotlin toolchain sets `experimental_use_abi_jars = True`. On

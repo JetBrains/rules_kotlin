@@ -52,9 +52,9 @@ import kotlin.system.exitProcess
  * runs the tool in-process: `MainKt.daemonMain` of the compiler jar of the distribution, the entry point
  * the Kotlin Gradle plugin uses too, in a class loader isolated from the launcher, with
  * `konan.home` set to the distribution in the sandbox. It deletes the scratch directories when the
- * tool is done. What the tool prints to `System.err`, such as its diagnostics, goes to the error
- * stream with the paths under the working directory relative to it, as in the sandbox they would
- * name the sandbox.
+ * tool is done. What the tool prints to `System.err` and what a klib compilation reports, such as
+ * the diagnostics, goes to the error stream with the paths under the working directory relative to
+ * it, as in the sandbox they would name the sandbox.
  *
  * A klib compilation gives its output (`--klib-output`, with `--tool konanc` only) and its sources
  * apart from the konanc flags, and both entry points get the absolute paths of a [KlibCompilation].
@@ -72,8 +72,9 @@ import kotlin.system.exitProcess
  * A program link with `--dsym-output` replaces the dSYM directory before konanc runs, requires
  * debug symbols in it after konanc succeeds, and removes `Contents/Resources/Relocations`.
  *
- * When konanc reports duplicate top-level declarations, the launcher appends a Bazel-specific hint
- * after the tool output.
+ * When the compiler reports duplicate top-level declarations, or two klibs of one `unique_name`,
+ * the launcher appends a Bazel-specific hint for each of the two after the tool output, once per
+ * action.
  *
  * It exits with [EXIT_OK] when the tool succeeds, [EXIT_COMPILATION_ERROR] when the tool reports
  * errors in its input, and [EXIT_INTERNAL_ERROR] for a usage error or a failure of the tool.
@@ -98,15 +99,35 @@ object KonanLauncher {
       """declare \d+ top-level declarations? with the same signature""",
     )
 
+  private val DUPLICATE_UNIQUE_NAMES =
+    Regex(
+      """The same 'unique_name=.*' found in more than one library""",
+    )
+
   const val DUPLICATE_DECLARATIONS_HINT =
     "konan_launcher: Duplicate top-level declarations can resolve differently " +
-      "with deps order. Drop a dep to enforce one version; " +
-      "for Maven deps, use excluded_artifacts/substitutions in kmp_maven.install " +
-      "or a second named install; for per-binary first-party variants, use a " +
-      "label_flag. To keep the current warning behavior, set " +
+      "with deps order. Keep one of the libraries that declare them in the link: " +
+      "drop a dep; for Maven deps, leave a library out with excluded_artifacts or " +
+      "replace it by another library with substitutions in kmp_maven.install, or keep " +
+      "the graphs in separate installs that do not meet in one link; for per-binary " +
+      "first-party variants, use a label_flag. To keep the current warning behavior, set " +
       "--@rules_kotlin//kotlin/settings:experimental_native_duplicate_declarations=warning " +
       "(a link that tolerates duplicates reads no static cache). " +
       "See the Duplicate declarations section of docs/kmp.md."
+
+  const val DUPLICATE_UNIQUE_NAMES_HINT =
+    "konan_launcher: Two klibs of one unique_name are two versions or two imports " +
+      "of one library, or two libraries with one module_name. Give each link one klib " +
+      "of a name. For Maven deps, take the libraries of a link from one " +
+      "kmp_maven.install: two installs import a klib each, also of the same version. " +
+      "To raise a version, list the higher one in the artifacts of that install; " +
+      "substitutions replaces a library by another library, not by a version of itself. " +
+      "For first-party libraries, set distinct module_name values, or select one per " +
+      "binary with a label_flag. If the link also reports duplicate declarations of " +
+      "these klibs, one klib of the name resolves both. " +
+      "-Xklib-duplicated-unique-name-strategy chooses no version, and a link that " +
+      "accepts the klibs with it reads no static cache. See Module names in " +
+      "docs/kmp.md and Conflicting libraries in docs/kmp_dependencies.md."
 
   // The exceptions the tools throw for errors in their input, which they have reported already.
   private val COMPILATION_ERRORS =
@@ -226,7 +247,9 @@ object KonanLauncher {
       }
       System.setProperty("konan.home", konanHome.toString())
       val runtimeClasspath = invocation.btapiClasspath.map { root.resolve(it).normalize() }
-      return withRelativeErr(root, err) { klibCompiler.compile(compilation, runtimeClasspath, err) }
+      return withRelativeErr(root, err) { reports ->
+        klibCompiler.compile(compilation, runtimeClasspath, reports)
+      }
     } catch (e: IllegalArgumentException) {
       err.println("konan_launcher: ${e.message}")
       return EXIT_INTERNAL_ERROR
@@ -272,21 +295,35 @@ object KonanLauncher {
   fun reportsDuplicateDeclarations(line: String): Boolean =
     DUPLICATE_DECLARATIONS.containsMatchIn(line)
 
-  /** Runs [tool] with `System.err` writing to [err], with the paths under [root] relative to it. */
+  fun reportsDuplicateUniqueNames(line: String): Boolean =
+    DUPLICATE_UNIQUE_NAMES.containsMatchIn(line)
+
+  /**
+   * Runs [tool] with `System.err` and the stream it gets writing to [err], with the paths under
+   * [root] relative to it, and appends the hints for what the tool reported there.
+   *
+   * A klib compilation of the Build Tools API reports through a logger, not through `System.err`,
+   * so it gets the stream: one stream sees every report of the action, whichever way it comes, and
+   * a hint is printed once.
+   */
   private fun <T> withRelativeErr(
     root: Path,
     err: PrintStream,
-    tool: () -> T,
+    tool: (PrintStream) -> T,
   ): T {
     val original = System.err
     val lines = RelativeLines(err, root)
-    System.setErr(PrintStream(lines, true, "UTF-8"))
+    val toolErr = PrintStream(lines, true, "UTF-8")
+    System.setErr(toolErr)
     try {
-      return tool()
+      return tool(toolErr)
     } finally {
       try {
-        System.err.flush()
+        toolErr.flush()
         lines.finish()
+        if (lines.sawDuplicateUniqueNames) {
+          err.println(DUPLICATE_UNIQUE_NAMES_HINT)
+        }
         if (lines.sawDuplicateDeclarations) {
           err.println(DUPLICATE_DECLARATIONS_HINT)
         }
@@ -303,6 +340,8 @@ object KonanLauncher {
   ) : OutputStream() {
     private val line = ByteArrayOutputStream()
     var sawDuplicateDeclarations = false
+      private set
+    var sawDuplicateUniqueNames = false
       private set
 
     @Synchronized
@@ -330,6 +369,9 @@ object KonanLauncher {
         val text = relativeTo(String(line.toByteArray(), UTF_8), root)
         if (reportsDuplicateDeclarations(text)) {
           sawDuplicateDeclarations = true
+        }
+        if (reportsDuplicateUniqueNames(text)) {
+          sawDuplicateUniqueNames = true
         }
         out.print(text)
         line.reset()

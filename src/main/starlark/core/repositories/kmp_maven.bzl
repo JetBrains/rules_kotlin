@@ -223,8 +223,12 @@ _install_tag = tag_class(
             default = KMP_DEFAULT_REPOSITORIES,
         ),
         "substitutions": attr.string_list(
-            doc = "Versions forced in the resolution, `group:artifact=group:artifact:version`, e.g. to align " +
-                  "`org.jetbrains.kotlin:kotlin-stdlib` with the Kotlin toolchain.",
+            doc = "Libraries resolved in place of other libraries, `group:artifact=group:artifact:version`: the " +
+                  "second library, with its own dependencies, replaces the first wherever the graph asks for " +
+                  "it. It forces no version: the resolver rejects a substitution of a library by a version of " +
+                  "itself. The install resolves a library to the highest version the graph asks for, so a " +
+                  "version is raised by listing the higher one among the `artifacts`, e.g. the " +
+                  "`org.jetbrains.kotlin:kotlin-stdlib` of the Kotlin toolchain.",
         ),
     },
 )

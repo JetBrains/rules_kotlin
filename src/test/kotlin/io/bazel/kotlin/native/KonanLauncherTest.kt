@@ -331,6 +331,104 @@ class KonanLauncherTest {
     assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
     assertThat(result.stderr).contains("w: unused declaration")
     assertThat(result.stderr).doesNotContain(KonanLauncher.DUPLICATE_DECLARATIONS_HINT)
+    assertThat(result.stderr).doesNotContain(KonanLauncher.DUPLICATE_UNIQUE_NAMES_HINT)
+  }
+
+  @Test
+  fun appendsTheHintAfterAUniqueNameErrorOfKonancWithoutChangingTheExitCode() {
+    val result =
+      launch(
+        "-Xfake-diagnostic=e: $UNIQUE_NAME_REPORT: " +
+          "__EXECROOT__/v1/foo.klib, __EXECROOT__/v2/foo.klib",
+        "-Xfake-diagnostic=$UNIQUE_NAME_ADVICE",
+        "-fail",
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    // After everything the tool and the launcher print for it, once, and nothing else.
+    assertThat(result.stderr.lines())
+      .containsExactly(
+        "e: $UNIQUE_NAME_REPORT: v1/foo.klib, v2/foo.klib",
+        UNIQUE_NAME_ADVICE,
+        "konanc: Compilation finished with errors",
+        KonanLauncher.DUPLICATE_UNIQUE_NAMES_HINT,
+        "",
+      ).inOrder()
+  }
+
+  @Test
+  fun appendsTheHintAfterAUniqueNameErrorOfTheBuildToolsApiWithoutChangingTheExitCode() {
+    val result =
+      compileKlib(
+        btapiClasspath = listOf("btapi/kotlin-build-tools-impl.jar"),
+        klibCompiler = { compilation, _, err ->
+          // As BtapiKlibCompiler reports the errors of the compiler, which do not go through
+          // System.err; the compiler reports this one for every clashing name.
+          val logger = BtapiKlibCompiler.logger(err, compilation.workingDir)
+          for (name in listOf("foo", "bar")) {
+            logger.error(
+              "KLIB loader: The same 'unique_name=$name' found in more than one library: " +
+                "$execroot/v1/$name.klib, $execroot/v2/$name.klib\n$UNIQUE_NAME_ADVICE",
+              null,
+            )
+          }
+          KonanLauncher.EXIT_COMPILATION_ERROR
+        },
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    assertThat(result.stderr.lines())
+      .containsExactly(
+        "e: KLIB loader: The same 'unique_name=foo' found in more than one library: " +
+          "v1/foo.klib, v2/foo.klib",
+        UNIQUE_NAME_ADVICE,
+        "e: KLIB loader: The same 'unique_name=bar' found in more than one library: " +
+          "v1/bar.klib, v2/bar.klib",
+        UNIQUE_NAME_ADVICE,
+        KonanLauncher.DUPLICATE_UNIQUE_NAMES_HINT,
+        "",
+      ).inOrder()
+  }
+
+  @Test
+  fun appendsEachHintOnceToALinkThatAcceptsTheKlibsAndFailsOnTheirDeclarations() {
+    val duplicate =
+      "e: Libraries foo and foo declare 1 top-level declaration with the same signature: foo.a"
+    val result =
+      launch(
+        "-Xfake-diagnostic=w: $UNIQUE_NAME_REPORT: v1/foo.klib, v2/foo.klib",
+        "-Xfake-diagnostic=$duplicate",
+        "-fail",
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    for (hint in listOf(
+      KonanLauncher.DUPLICATE_UNIQUE_NAMES_HINT,
+      KonanLauncher.DUPLICATE_DECLARATIONS_HINT,
+    )) {
+      assertThat(result.stderr.lines().count { it == hint }).isEqualTo(1)
+      assertThat(result.stderr.indexOf(hint)).isGreaterThan(result.stderr.indexOf(duplicate))
+    }
+  }
+
+  @Test
+  fun namesRemediesThatWorkInTheHints() {
+    // No remedy picks a version of a library with a substitution, which the resolver rejects,
+    // and the unique_name hint names one for each origin of the two klibs.
+    assertThat(KonanLauncher.DUPLICATE_DECLARATIONS_HINT).doesNotContain("version")
+    for (remedy in listOf(
+      "Give each link one klib of a name",
+      "from one kmp_maven.install",
+      "also of the same version",
+      "list the higher one in the artifacts",
+      "substitutions replaces a library by another library, not by a version of itself",
+      "distinct module_name values",
+      "label_flag",
+      "-Xklib-duplicated-unique-name-strategy chooses no version",
+      "reads no static cache",
+    )) {
+      assertThat(KonanLauncher.DUPLICATE_UNIQUE_NAMES_HINT).contains(remedy)
+    }
   }
 
   @Test
@@ -346,6 +444,20 @@ class KonanLauncherTest {
       ),
     ).isTrue()
     assertThat(KonanLauncher.reportsDuplicateDeclarations("w: unused declaration")).isFalse()
+    assertThat(KonanLauncher.reportsDuplicateDeclarations("e: $UNIQUE_NAME_REPORT: a, b")).isFalse()
+  }
+
+  @Test
+  fun recognizesDuplicateUniqueNameReports() {
+    assertThat(KonanLauncher.reportsDuplicateUniqueNames("e: $UNIQUE_NAME_REPORT: a, b")).isTrue()
+    assertThat(
+      KonanLauncher.reportsDuplicateUniqueNames(
+        "w: KLIB loader: The same 'unique_name=com.example:foo' found in more than one library: " +
+          "external/foo-1.0.0.klib, external/foo-2.0.0.klib",
+      ),
+    ).isTrue()
+    assertThat(KonanLauncher.reportsDuplicateUniqueNames(UNIQUE_NAME_ADVICE)).isFalse()
+    assertThat(KonanLauncher.reportsDuplicateUniqueNames("w: unused declaration")).isFalse()
   }
 
   @Test
@@ -773,5 +885,12 @@ class KonanLauncherTest {
     const val DSYM_DIR = "out/hello.kexe.dSYM"
     const val CACHE_DIR = "out/greeter.kncache"
     const val CACHE_ABI_DIR = "out/greeter.kncache_abi"
+
+    // What konanc 2.5.20-dev-7220 reports for two klibs of one unique_name, before the files.
+    const val UNIQUE_NAME_REPORT =
+      "KLIB loader: The same 'unique_name=foo' found in more than one library"
+    const val UNIQUE_NAME_ADVICE =
+      "Please file an issue to https://kotl.in/issue and meanwhile use CLI parameter " +
+        "-Xklib-duplicated-unique-name-strategy with one of the following values:"
   }
 }
