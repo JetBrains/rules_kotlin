@@ -19,6 +19,7 @@ load(
     "with_header_klibs",
     "with_native_btapi",
     "with_optimized_static_caches",
+    "with_persistent_workers",
     "with_static_caches",
 )
 
@@ -57,9 +58,10 @@ def _toolchain_info_test_impl(ctx):
     asserts.equals(env, {}, info.action_env)
     asserts.equals(env, {}, info.execution_requirements)
 
-    # Header klibs and static caches are off by default.
+    # Header klibs, static caches and persistent workers are off by default.
     asserts.false(env, info.header_klibs)
     asserts.equals(env, None, info.static_caches)
+    asserts.false(env, info.persistent_workers)
 
     # The Build Tools API is on by default: klib compilations load the runtime of the release.
     asserts.equals(env, BTAPI_RUNTIME, [f.path for f in info.btapi_classpath.to_list()])
@@ -71,6 +73,14 @@ def _btapi_off_toolchain_info_test_impl(ctx):
 
     info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
     asserts.equals(env, [], info.btapi_classpath.to_list())
+
+    return analysistest.end(env)
+
+def _persistent_workers_toolchain_info_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
+    asserts.true(env, info.persistent_workers)
 
     return analysistest.end(env)
 
@@ -172,6 +182,11 @@ optimized_static_caches_alone_toolchain_info_test = analysistest.make(
     config_settings = with_optimized_static_caches({}),
 )
 
+persistent_workers_toolchain_info_test = analysistest.make(
+    _persistent_workers_toolchain_info_test_impl,
+    config_settings = with_persistent_workers({}),
+)
+
 # With the Build Tools API off: klib compilations run the konanc command line.
 btapi_off_toolchain_info_test = analysistest.make(
     _btapi_off_toolchain_info_test_impl,
@@ -251,6 +266,13 @@ def native_toolchain_test_suite(name):
         target_compatible_with = not_on_windows(),
     )
 
+    # The toolchain reads the build setting experimental_native_persistent_workers.
+    persistent_workers_toolchain_info_test(
+        name = "persistent_workers_toolchain_info_test",
+        target_under_test = ":fake_linux_arm64_toolchain_impl",
+        target_compatible_with = not_on_windows(),
+    )
+
     native.test_suite(
         name = name,
         tests = [
@@ -259,6 +281,7 @@ def native_toolchain_test_suite(name):
             ":optimized_static_caches_alone_toolchain_info_test",
             ":optimized_static_caches_toolchain_info_test",
             ":optimized_static_caches_without_system_cache_toolchain_info_test",
+            ":persistent_workers_toolchain_info_test",
             ":static_caches_toolchain_info_test",
             ":static_caches_unstaged_toolchain_info_test",
             ":static_caches_without_system_cache_toolchain_info_test",

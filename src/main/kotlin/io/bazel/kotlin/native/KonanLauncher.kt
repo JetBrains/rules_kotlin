@@ -15,11 +15,17 @@
  */
 package io.bazel.kotlin.native
 
+import com.google.devtools.build.lib.worker.ProtoWorkerMessageProcessor
+import com.google.devtools.build.lib.worker.WorkRequestHandler
+import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.io.PrintStream
+import java.io.PrintWriter
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import java.net.URLClassLoader
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.FileVisitResult
@@ -78,6 +84,10 @@ import kotlin.system.exitProcess
  *
  * It exits with [EXIT_OK] when the tool succeeds, [EXIT_COMPILATION_ERROR] when the tool reports
  * errors in its input, and [EXIT_INTERNAL_ERROR] for a usage error or a failure of the tool.
+ *
+ * With `--persistent_worker` instead of a params file, which is how Bazel starts it for the actions
+ * of the build setting `experimental_native_persistent_workers`, it serves the work requests of
+ * Bazel until its input ends (see [KonanLauncher.serve]).
  */
 object KonanLauncher {
   /** Replaced in the tool arguments with the absolute working directory of the action. */
@@ -89,6 +99,7 @@ object KonanLauncher {
 
   const val COMPILER_JAR = "konan/lib/kotlin-native-compiler-embeddable.jar"
 
+  private const val PERSISTENT_WORKER = "--persistent_worker"
   private const val KONANC = "konanc"
   private val TOOLS = listOf("cinterop", "klib", KONANC)
   private const val MAIN_CLASS = "org.jetbrains.kotlin.cli.utilities.MainKt"
@@ -146,7 +157,92 @@ object KonanLauncher {
 
   @JvmStatic
   fun main(args: Array<String>) {
-    exitProcess(run(expandParamFiles(args.asList()), Paths.get("").toAbsolutePath(), System.err))
+    val workingDir = Paths.get("").toAbsolutePath()
+    if (PERSISTENT_WORKER in args) {
+      // The standard output carries the responses: what prints to it between two requests goes to
+      // the log of the worker, the standard error, instead.
+      val responses = System.out
+      System.setOut(System.err)
+      exitProcess(serve(workingDir, System.`in`, responses, System.err))
+    }
+    exitProcess(run(expandParamFiles(args.asList()), workingDir, System.err))
+  }
+
+  /**
+   * Serves the work requests Bazel writes to [input] as a singleplex persistent worker, one after
+   * another, until [input] ends, and returns the exit code of the worker.
+   *
+   * A request gets what [run] gives a process with its arguments in [workingDir], where Bazel puts
+   * the inputs of each request: the exit code, and as the output of the response, written to
+   * [output], what the run prints, also to `System.out`. [err] gets what belongs to no request.
+   * The compiler stays loaded from one request to the next one that comes with the same compiler
+   * jars, by path and digest, unless the request between them failed for another reason than an
+   * error in its input.
+   */
+  fun serve(
+    workingDir: Path,
+    input: InputStream,
+    output: OutputStream,
+    err: PrintStream,
+    klibCompiler: KlibCompiler = BtapiKlibCompiler,
+  ): Int {
+    val handler =
+      WorkRequestHandler
+        .WorkRequestHandlerBuilder(
+          WorkRequestHandler.WorkRequestCallback { request: WorkRequest, out: PrintWriter ->
+            respond(request, workingDir, out, klibCompiler)
+          },
+          err,
+          ProtoWorkerMessageProcessor(input, output),
+        ).build()
+    try {
+      handler.processRequests()
+    } catch (e: IOException) {
+      err.println("konan_launcher: $e")
+      return EXIT_INTERNAL_ERROR
+    }
+    return EXIT_OK
+  }
+
+  // System.err, System.out and konan.home are process-wide, so the requests run one at a time.
+  @Synchronized
+  private fun respond(
+    request: WorkRequest,
+    workingDir: Path,
+    out: PrintWriter,
+    klibCompiler: KlibCompiler,
+  ): Int {
+    val log = ByteArrayOutputStream()
+    val printed = PrintStream(log, true, "UTF-8")
+    val standardOut = System.out
+    System.setOut(printed)
+    var exitCode = EXIT_INTERNAL_ERROR
+    try {
+      if (request.requestId != 0) {
+        printed.println(
+          "konan_launcher: a multiplex work request, which the launcher does not serve",
+        )
+      } else {
+        val digests = request.inputsList.associate { it.path to it.digest.toStringUtf8() }
+        exitCode = run(request.argumentsList, workingDir, printed, klibCompiler, digests)
+      }
+    } catch (e: Throwable) {
+      // As a process ends: with the stack trace, and with a response, which Bazel waits for.
+      e.printStackTrace(printed)
+    } finally {
+      System.setOut(standardOut)
+      if (exitCode != EXIT_OK && exitCode != EXIT_COMPILATION_ERROR) {
+        forgetCompilers()
+      }
+      printed.flush()
+      out.print(log.toString("UTF-8"))
+    }
+    return exitCode
+  }
+
+  private fun forgetCompilers() {
+    loadedEntryPoint = null
+    BtapiKlibCompiler.forget()
   }
 
   /** The arguments, with every `@<file>` replaced by the lines of the (multiline) params file. */
@@ -165,13 +261,16 @@ object KonanLauncher {
    * Relative paths in the launcher arguments are relative to [workingDir]; the tool arguments go
    * to the tool as they are, but for [EXECROOT_PLACEHOLDER] and, in a klib compilation, the paths
    * of `-Xfragment-sources`, which become absolute like the sources. [klibCompiler] compiles a klib
-   * with a Build Tools API implementation.
+   * with a Build Tools API implementation. With [inputDigests], the digests of the inputs of the
+   * action by their path under [workingDir], which a persistent worker gets with a request, the
+   * compiler stays loaded for the next run whose compiler jars have the same paths and digests.
    */
   fun run(
     args: List<String>,
     workingDir: Path,
     err: PrintStream,
     klibCompiler: KlibCompiler = BtapiKlibCompiler,
+    inputDigests: Map<String, String>? = null,
   ): Int {
     val root = workingDir.toAbsolutePath().normalize()
     val invocation =
@@ -207,7 +306,14 @@ object KonanLauncher {
           invocation.cacheOutput?.let { Files.createDirectories(root.resolve(it).normalize()) }
         val exitCode =
           withRelativeErr(root, err) {
-            runTool(invocation.tool, toolArgs, konanHome, compilerJar, err)
+            runTool(
+              invocation.tool,
+              toolArgs,
+              konanHome,
+              compilerJar,
+              compilerKey(root, listOf(compilerJar), inputDigests),
+              err,
+            )
           }
         if (exitCode == EXIT_OK && dsym != null) {
           val dwarf = dsym.resolve("Contents/Resources/DWARF")
@@ -228,6 +334,7 @@ object KonanLauncher {
         }
         return exitCode
       }
+      val runtimeClasspath = invocation.btapiClasspath.map { root.resolve(it).normalize() }
       val compilation =
         KlibCompilation(
           workingDir = root,
@@ -236,17 +343,17 @@ object KonanLauncher {
           sources = invocation.sources.map { root.resolve(it).normalize() },
           output = root.resolve(output).normalize(),
           flags = absoluteFragmentSources(toolArgs, root),
+          compilerKey = compilerKey(root, runtimeClasspath + listOf(compilerJar), inputDigests),
         )
       if (invocation.btapiClasspath.isEmpty()) {
         val konancArgs =
           listOf("-produce", "library") + compilation.flags +
             listOf("-o", compilation.output.toString()) + compilation.sources.map { it.toString() }
         return withRelativeErr(root, err) {
-          runTool(KONANC, konancArgs, konanHome, compilerJar, err)
+          runTool(KONANC, konancArgs, konanHome, compilerJar, compilation.compilerKey, err)
         }
       }
       System.setProperty("konan.home", konanHome.toString())
-      val runtimeClasspath = invocation.btapiClasspath.map { root.resolve(it).normalize() }
       return withRelativeErr(root, err) { reports ->
         klibCompiler.compile(compilation, runtimeClasspath, reports)
       }
@@ -428,23 +535,59 @@ object KonanLauncher {
     Files.write(staged.resolve(".extracted"), names.joinToString("") { "$it\n" }.toByteArray(UTF_8))
   }
 
-  private fun runTool(
-    tool: String,
-    toolArgs: List<String>,
-    konanHome: Path,
-    compilerJar: Path,
-    err: PrintStream,
-  ): Int {
-    System.setProperty("konan.home", konanHome.toString())
+  /**
+   * What tells the compiler of [classpath] from every other one, or null when it is not to stay
+   * loaded: the jars with their digests among [inputDigests], which has all of them.
+   */
+  private fun compilerKey(
+    root: Path,
+    classpath: List<Path>,
+    inputDigests: Map<String, String>?,
+  ): Any? {
+    if (inputDigests == null) {
+      return null
+    }
+    return classpath.map { jar ->
+      val digest = inputDigests[root.relativize(jar).toString()] ?: return null
+      "$jar $digest"
+    }
+  }
 
+  // The entry point of the compiler a persistent worker keeps loaded, with its key.
+  private var loadedEntryPoint: Pair<Any, Method>? = null
+
+  private fun entryPoint(
+    compilerJar: Path,
+    compilerKey: Any?,
+  ): Method {
+    loadedEntryPoint?.let { (key, entryPoint) ->
+      if (key == compilerKey) {
+        return entryPoint
+      }
+    }
     // The platform class loader as the parent keeps the classes of the launcher, e.g. its Kotlin
     // standard library, from the compiler, which bundles its own. The loader stays open: the tool
     // may still load classes, e.g. in shutdown hooks, until the process exits.
     val loader =
       URLClassLoader(arrayOf(compilerJar.toUri().toURL()), ClassLoader.getPlatformClassLoader())
+    val entryPoint = loader.loadClass(MAIN_CLASS).getMethod(ENTRY_POINT, Array<String>::class.java)
+    loadedEntryPoint = compilerKey?.let { it to entryPoint }
+    return entryPoint
+  }
+
+  private fun runTool(
+    tool: String,
+    toolArgs: List<String>,
+    konanHome: Path,
+    compilerJar: Path,
+    compilerKey: Any?,
+    err: PrintStream,
+  ): Int {
+    System.setProperty("konan.home", konanHome.toString())
+
     val entryPoint =
       try {
-        loader.loadClass(MAIN_CLASS).getMethod(ENTRY_POINT, Array<String>::class.java)
+        entryPoint(compilerJar, compilerKey)
       } catch (e: ReflectiveOperationException) {
         err.println("konan_launcher: $compilerJar has no $MAIN_CLASS.$ENTRY_POINT: $e")
         return EXIT_INTERNAL_ERROR
@@ -452,7 +595,7 @@ object KonanLauncher {
 
     val thread = Thread.currentThread()
     val contextLoader = thread.contextClassLoader
-    thread.contextClassLoader = loader
+    thread.contextClassLoader = entryPoint.declaringClass.classLoader
     try {
       entryPoint.invoke(null, (listOf(tool) + toolArgs).toTypedArray())
       return EXIT_OK
@@ -609,6 +752,11 @@ class KlibCompilation(
   val output: Path,
   /** The konanc flags, without `-produce`, `-o` and the sources. */
   val flags: List<String>,
+  /**
+   * What tells the compiler of this compilation from every other one, for a persistent worker that
+   * keeps it loaded between compilations; null when the compiler is loaded for this one only.
+   */
+  val compilerKey: Any? = null,
 )
 
 /** Compiles a klib with the Kotlin/Native Build Tools API implementation of a runtime class path. */

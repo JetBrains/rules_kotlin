@@ -34,16 +34,20 @@ import org.jetbrains.kotlin.backend.konan.KonanCompilationException;
  * <p>{@code daemonMain} writes a report of what it gets and sees to the file after {@code -o}: the
  * tool and its arguments, {@code konan.home}, the class loaders, and the dependencies staged in the
  * {@code -Xkonan-data-dir}. Then it prints the text of every {@code -Xfake-diagnostic=<text>} to
- * {@code System.err}, as the compiler prints its diagnostics, writes a fake dSYM for
+ * {@code System.err}, as the compiler prints its diagnostics, and of every
+ * {@code -Xfake-output=<text>} to {@code System.out}, writes a fake dSYM for
  * {@code -Xfake-dsym=<dir>}, and throws a compilation error for {@code -fail} and a crash for
- * {@code -crash}.
+ * {@code -crash}. The report also counts the runs of the compiler since it was loaded.
  */
 public final class MainKt {
+  private static int runs = 0;
+
   private MainKt() {}
 
   public static void daemonMain(String[] args) throws IOException {
     List<String> report = new ArrayList<>();
     report.add("tool=" + args[0]);
+    report.add("run-of-this-compiler=" + ++runs);
     report.add("konan.home=" + System.getProperty("konan.home"));
     ClassLoader loader = MainKt.class.getClassLoader();
     report.add("context-loader-is-compiler-loader=" + (Thread.currentThread().getContextClassLoader() == loader));
@@ -89,6 +93,9 @@ public final class MainKt {
     for (String arg : args) {
       if (arg.startsWith("-Xfake-diagnostic=")) {
         System.err.println(arg.substring("-Xfake-diagnostic=".length()));
+      }
+      if (arg.startsWith("-Xfake-output=")) {
+        System.out.println(arg.substring("-Xfake-output=".length()));
       }
       if (arg.equals("-fail")) {
         throw new KonanCompilationException("Compilation finished with errors");

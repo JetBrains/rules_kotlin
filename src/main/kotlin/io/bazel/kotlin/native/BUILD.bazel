@@ -19,7 +19,12 @@ kt_bootstrap_library(
         "StaticCache.kt",
     ],
     visibility = ["//src:__subpackages__"],
-    deps = [":kotlin_native_build_tools_api"],
+    deps = [
+        ":kotlin_native_build_tools_api",
+        "@bazel_worker_java//:worker_protocol_java_proto",
+        "@bazel_worker_java//src/main/java/com/google/devtools/build/lib/worker:work_request_handlers",
+        "@com_google_protobuf//:protobuf_java",
+    ],
 )
 
 # The binary every Kotlin/Native action runs (see kotlin/internal/native/klib.bzl): it runs a tool

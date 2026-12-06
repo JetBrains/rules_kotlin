@@ -44,18 +44,11 @@ object BtapiKlibCompiler : KlibCompiler {
     runtimeClasspath: List<Path>,
     err: PrintStream,
   ): Int {
-    // The loader stays open: the compiler may still load classes, e.g. in shutdown hooks, until the
-    // process exits.
-    val loader =
-      URLClassLoader(
-        classpath(compilation, runtimeClasspath).map { it.toUri().toURL() }.toTypedArray(),
-        SharedApiClassesClassLoader(), // only the Build Tools API classes come from the launcher
-      )
     val thread = Thread.currentThread()
     val contextLoader = thread.contextClassLoader
-    thread.contextClassLoader = loader
     try {
-      val toolchains = KotlinToolchains.loadImplementation(loader)
+      val (loader, toolchains) = implementation(compilation, runtimeClasspath)
+      thread.contextClassLoader = loader
       val native =
         try {
           toolchains.getToolchain(NativePlatformToolchain::class.java)
@@ -84,6 +77,35 @@ object BtapiKlibCompiler : KlibCompiler {
     } finally {
       thread.contextClassLoader = contextLoader
     }
+  }
+
+  // The implementation a persistent worker keeps loaded, with the key of its compilations.
+  private var loaded: Pair<Any, Pair<ClassLoader, KotlinToolchains>>? = null
+
+  private fun implementation(
+    compilation: KlibCompilation,
+    runtimeClasspath: List<Path>,
+  ): Pair<ClassLoader, KotlinToolchains> {
+    loaded?.let { (key, implementation) ->
+      if (key == compilation.compilerKey) {
+        return implementation
+      }
+    }
+    // The loader stays open: the compiler may still load classes, e.g. in shutdown hooks, until the
+    // process exits.
+    val loader =
+      URLClassLoader(
+        classpath(compilation, runtimeClasspath).map { it.toUri().toURL() }.toTypedArray(),
+        SharedApiClassesClassLoader(), // only the Build Tools API classes come from the launcher
+      )
+    val implementation = loader to KotlinToolchains.loadImplementation(loader)
+    loaded = compilation.compilerKey?.let { it to implementation }
+    return implementation
+  }
+
+  /** Loads the implementation again for the next compilation. */
+  fun forget() {
+    loaded = null
   }
 
   fun classpath(

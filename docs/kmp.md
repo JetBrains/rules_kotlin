@@ -133,9 +133,9 @@ kotlin_native.version(
 )
 ```
 
-- The operation is experimental upstream. It runs in-process only, without the Kotlin daemon,
-  incremental compilation or a persistent worker, and the compiler gets its flags as command-line
-  arguments.
+- The operation is experimental upstream. It runs in-process only, without the Kotlin daemon or
+  incremental compilation, and the compiler gets its flags as command-line arguments. The process
+  is that of the action, or a [persistent worker](#persistent-workers) with its build setting.
 - A compiler plugin of a Kotlin/Native compilation runs in the Kotlin/Native compiler of the release,
   whatever the JVM toolchain: its `kt_compiler_plugin` needs the plugin artifact of that release,
   e.g. of its dev build, on both entry points.
@@ -542,6 +542,46 @@ the setting, and what the sections above say of a link that reads caches holds f
   with `-opt` compiles every klib.
 - **Test bundles.** A `kt_native_xctest_library` that links with `-opt` then reads caches, and
   adds `-Wl,-dead_strip` to the link of its test bundle like one without `-opt`.
+
+### Persistent workers
+
+Every Kotlin/Native action starts a JVM, loads the compiler into it and warms it up, and most of
+the time of a small klib compilation goes there. With the build setting
+`experimental_native_persistent_workers`, the klib compilations and the static cache actions run in
+[persistent workers](https://bazel.build/remote/persistent) instead. It is off by default:
+
+```
+build --@rules_kotlin//kotlin/settings:experimental_native_persistent_workers=true
+```
+
+A worker is a `KonanLauncher` process that Bazel keeps running. It serves the actions of one kind
+and one toolchain one after another, and keeps the compiler loaded between them, as long as the
+jars of the compiler stay the same. Each action still gets its own arguments, scratch directories
+and diagnostics, and its outputs are those of a build without workers, byte for byte. A link stays
+a process of its own with the setting too: a build has few of them, each is heavy, and they differ
+in their environment.
+
+- **Hermetic builds.** By default Bazel runs a worker in the execroot, where it can read files
+  that are no inputs of the action. Add `--worker_sandboxing`, and each request sees its inputs
+  only, at the price of the time Bazel takes to set them up. The actions support path mapping
+  (`--experimental_output_paths=strip`) in a worker too; `examples/native` builds with it and with
+  `--worker_sandboxing`.
+- **Memory.** Bazel starts up to four workers for each kind of action and each toolchain
+  (`--worker_max_instances`), so a build for one konan target can keep eight launcher processes
+  alive, and they stay after the build until the Bazel server stops, unless the build has
+  `--worker_quit_after_build`. After a build of `examples/native`, which has five konan targets,
+  twelve of them were alive and held 300 to 600 MB each, 4.6 GB together; the heap of a launcher
+  is limited to 3 GB, as that of the process of an action is. `--worker_max_instances` bounds the
+  pool.
+- **Measured.** In `examples/native` on a macOS arm64 host, with static caches on, sandboxed
+  workers and path mapping, in three cold builds of each: the 33 klib compilations and 9 cache
+  actions took 214 seconds in sum without workers and 109 seconds with them (89 seconds without
+  the sandbox), and the median action 5.1 seconds and 1.4 seconds. The klib compilations gain the
+  most; the cache actions, which spend their time generating code, took a sixth less. The actions
+  run in parallel, so the build as a whole took 163 and 149 seconds. The 215 files of the klibs,
+  caches and binaries were the same in all of these builds.
+- **After a failure.** A worker that served an action which failed for another reason than an
+  error in its sources loads the compiler again for the next action.
 
 ### Duplicate declarations
 
@@ -1563,6 +1603,7 @@ in `.bazelrc` as `--@rules_kotlin//kotlin/settings:<name>=<value>`:
 | `experimental_native_header_klibs`    | `false` | Each `kt_native_library` also writes a header klib, which the compilations of its dependents read instead of its klib. See [Kotlin/Native](../CompileAvoidance.md#kotlinnative) in the compilation avoidance docs.   |
 | `experimental_native_static_caches`   | `false` | The libraries below a Kotlin/Native link compile into static caches, which the link reads instead of compiling their klibs again. See [Static caches](#static-caches).                                               |
 | `experimental_native_optimized_static_caches` | `false` | With `experimental_native_static_caches`, the libraries below a link with `-opt` also compile into static caches of optimized code, which that link reads; it then does not optimize across them. See [Optimized static caches](#optimized-static-caches). |
+| `experimental_native_persistent_workers` | `false` | The klib compilations and the static cache actions run in persistent workers, which keep the compiler loaded from one action to the next; links stay processes. See [Persistent workers](#persistent-workers). |
 | `experimental_native_duplicate_declarations` | `error` | Kotlin/Native links fail when konanc reports duplicate top-level declarations; set `warning` to keep the warning. See [Duplicate declarations](#duplicate-declarations). |
 | `kotlin_platform_type`                | `jvm`   | Not for the command line: the Kotlin/Native rules set it to `native` for themselves and their deps, and aliases select on it. See [The Kotlin platform type](kmp_dependencies.md#the-kotlin-platform-type).           |
 

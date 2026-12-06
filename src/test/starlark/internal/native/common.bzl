@@ -110,6 +110,12 @@ def with_optimized_static_caches(config_settings):
     settings[str(Label("//kotlin/settings:experimental_native_optimized_static_caches"))] = True
     return settings
 
+def with_persistent_workers(config_settings):
+    """`config_settings` with the build setting experimental_native_persistent_workers on."""
+    settings = dict(config_settings)
+    settings[str(Label("//kotlin/settings:experimental_native_persistent_workers"))] = True
+    return settings
+
 def with_duplicate_declarations(config_settings, level):
     """`config_settings` with the build setting experimental_native_duplicate_declarations set to `level`."""
     settings = dict(config_settings)

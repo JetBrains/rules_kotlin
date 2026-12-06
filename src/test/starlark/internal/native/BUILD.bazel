@@ -9,6 +9,7 @@ load(":label_flag_test.bzl", "label_flag_test_suite")
 load(":library_test.bzl", "native_library_test_suite")
 load(":sourceless_test.bzl", "native_sourceless_test_suite")
 load(":toolchain_test.bzl", "native_toolchain_test_suite")
+load(":worker_test.bzl", "native_worker_test_suite")
 load(":xctest_test.bzl", "native_xctest_test_suite")
 
 define_fake_toolchains()
@@ -64,6 +65,8 @@ native_sourceless_test_suite(name = "native_sourceless_tests")
 native_xctest_test_suite(name = "native_xctest_tests")
 
 native_cache_test_suite(name = "native_cache_tests")
+
+native_worker_test_suite(name = "native_worker_tests")
 
 duplicate_declarations_test_suite(name = "duplicate_declarations_tests")
 

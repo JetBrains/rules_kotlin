@@ -9,6 +9,7 @@ import org.junit.Test
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 import java.util.UUID
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
@@ -21,9 +22,13 @@ import kotlin.io.path.writeText
  * klibs), with `experimental_native_static_caches=true` (a link reads the static cache of each
  * library), with header klibs and static caches, and with static caches and
  * `experimental_native_optimized_static_caches=true` (a link with `-opt` reads the cache of
- * optimized code of each library). The build settings choose how a klib is compiled and linked,
- * not what the program does, so every mode has to print the same line, also from the binary
- * linked with `-opt`, and pass the same tests.
+ * optimized code of each library), and with both kinds of caches and
+ * `experimental_native_persistent_workers=true` (klib compilations and cache actions run in
+ * persistent workers, here sandboxed and with path mapping). The build settings choose how a klib
+ * is compiled and linked, not what the program does, so every mode has to print the same line,
+ * also from the binary linked with `-opt`, and pass the same tests. The persistent workers do not
+ * even choose that: the klibs, caches and binaries they give are those of a build without them,
+ * byte for byte.
  *
  * A static cache is compiled by an action of an aspect, which no analysis test reads: the test
  * checks the arguments of the cache actions here, and those of the links that read the caches.
@@ -36,6 +41,7 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
     val headerKlibs: Boolean,
     val staticCaches: Boolean = false,
     val optimizedCaches: Boolean = false,
+    val persistentWorkers: Boolean = false,
   )
 
   @Test
@@ -265,6 +271,7 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
         mode.headerKlibs,
         "greeter.header.klib" in compilation,
       )
+      checkExecutionRequirements(mode, actions(compilation), worker = mode.persistentWorkers)
 
       assertEquals(
         "${mode.name}: the output of //:hello",
@@ -371,6 +378,12 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
       assertEquals("${mode.name}: the links: $links", 2, links.size)
       val optimizedLink =
         actions(bazel("aquery", *flags, "mnemonic(\"KotlinNativeLink\", //:hello_opt)")).single()
+      checkExecutionRequirements(
+        mode,
+        cacheActions + optimizedCacheActions,
+        worker = mode.persistentWorkers,
+      )
+      checkExecutionRequirements(mode, links + optimizedLink, worker = false)
       // The distribution of a macOS host has a system cache for its own target. The one of a Linux
       // host may have none, and the links then compile every klib, as without the setting.
       val cached = cacheActions.isNotEmpty()
@@ -426,6 +439,83 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
           optimized = true,
         )
       }
+
+      if (mode.persistentWorkers) {
+        val targets =
+          arrayOf(
+            "//:hello",
+            "//:hello_opt",
+            "//:greeter_test",
+            "//:debug_trace",
+            "//:debug_trace_test",
+          )
+        bazel("build", *flags, *targets)
+        val withWorkers = nativeOutputs(workspace.resolve("bazel-out"))
+        val kinds =
+          NATIVE_FILES +
+            listOf(".dSYM").filter { hostTarget == "macos_arm64" } +
+            listOf(".kncache", ".kncache_abi").filter { cached } +
+            listOf(".kncache_opt", ".kncache_opt_abi").filter { optimizedCached }
+        for (kind in kinds) {
+          assertTrue(
+            "${mode.name}: a $kind among the outputs: ${withWorkers.keys}",
+            withWorkers.keys.any { path -> path.split('/').any { it.endsWith(kind) } },
+          )
+        }
+        bazel("clean")
+        bazel("build", *flags.filterNot { it in WORKERS_ONLY }.toTypedArray(), *targets)
+        assertEquals(
+          "${mode.name}: the outputs are those of a build without persistent workers",
+          nativeOutputs(workspace.resolve("bazel-out")),
+          withWorkers,
+        )
+      }
+    }
+  }
+
+  /**
+   * Checks that each of [actions] supports path mapping, and runs in a singleplex persistent
+   * worker when [worker], and otherwise as a process.
+   */
+  private fun checkExecutionRequirements(
+    mode: Mode,
+    actions: List<String>,
+    worker: Boolean,
+  ) {
+    for (action in actions) {
+      val requirements = action.lines().single { it.trim().startsWith("ExecutionInfo:") }
+      assertTrue("${mode.name}: path mapping: $action", "supports-path-mapping: 1" in requirements)
+      for (requirement in listOf("supports-workers: 1", "requires-worker-protocol: proto")) {
+        assertEquals("${mode.name}: $requirement: $action", worker, requirement in requirements)
+      }
+      assertFalse("${mode.name}: no multiplex worker: $action", "multiplex" in requirements)
+    }
+  }
+
+  /**
+   * The SHA-256 of every file of the klibs, executables, dSYMs and static caches under [out], the
+   * output tree of every configuration, by its path there.
+   */
+  private fun nativeOutputs(out: Path): Map<String, String> {
+    val root = out.toRealPath()
+    return Files.walk(root).use { paths ->
+      paths
+        .filter { Files.isRegularFile(it) }
+        .map { root.relativize(it).toString() }
+        .filter { path ->
+          val names = path.split('/')
+          val native =
+            NATIVE_FILES.any { names.last().endsWith(it) } ||
+              names.any { name -> NATIVE_DIRECTORIES.any { name.endsWith(it) } }
+          native && names.none { it.endsWith(".runfiles") }
+        }.sorted()
+        .toList()
+        .associateWith { path ->
+          MessageDigest
+            .getInstance("SHA-256")
+            .digest(Files.readAllBytes(root.resolve(path)))
+            .joinToString("") { "%02x".format(it) }
+        }
     }
   }
 
@@ -568,6 +658,18 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
   companion object {
     private const val SETTINGS = "--@rules_kotlin//kotlin/settings"
     private const val RELEASE_BINARY_CACHE = "-Xbinary=enableReleaseBinaryCache=true"
+    private const val PERSISTENT_WORKERS = "$SETTINGS:experimental_native_persistent_workers=true"
+
+    // No other strategy: an action that no worker can run fails.
+    private val WORKERS_ONLY =
+      listOf(
+        PERSISTENT_WORKERS,
+        "--strategy=KotlinNativeKlibCompile=worker",
+        "--strategy=KotlinNativeStaticCache=worker",
+      )
+    private val NATIVE_FILES = listOf(".klib", ".kexe")
+    private val NATIVE_DIRECTORIES =
+      listOf(".dSYM", ".kncache", ".kncache_abi", ".kncache_opt", ".kncache_opt_abi")
     private val DEBUG_SOURCE_LINE = Regex("""DebugTrace\.kt:\d+""")
     private val UUID_PATTERN = Regex("""UUID: ([A-Fa-f0-9-]+)""")
 
@@ -613,6 +715,24 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
           headerKlibs = false,
           staticCaches = true,
           optimizedCaches = true,
+        ),
+        Mode(
+          "persistent workers",
+          listOf(
+            "$SETTINGS:experimental_native_static_caches=true",
+            "$SETTINGS:experimental_native_optimized_static_caches=true",
+            *WORKERS_ONLY.toTypedArray(),
+            // As in examples/native: a sandbox for each request, and path mapping, which a
+            // multiplex worker of another rule does not support.
+            "--worker_sandboxing",
+            "--noworker_multiplex",
+            "--experimental_output_paths=strip",
+          ),
+          buildToolsApi = true,
+          headerKlibs = false,
+          staticCaches = true,
+          optimizedCaches = true,
+          persistentWorkers = true,
         ),
       )
   }

@@ -16,7 +16,11 @@
 package io.bazel.kotlin.native
 
 import com.google.common.truth.Truth.assertThat
+import com.google.devtools.build.lib.worker.WorkerProtocol.Input
+import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest
+import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse
 import com.google.devtools.build.runfiles.Runfiles
+import com.google.protobuf.ByteString
 import org.jetbrains.kotlin.buildtools.api.CompilationResult
 import org.junit.Before
 import org.junit.Rule
@@ -24,12 +28,17 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.io.PrintStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
 
 /**
  * Runs [KonanLauncher] in a fake execroot with a fake compiler jar (fake/MainKt.java), which
@@ -796,6 +805,239 @@ class KonanLauncherTest {
       .inOrder()
   }
 
+  @Test
+  fun servesARequestAfterAFailedOneAsAProcessRunsIt() {
+    val other = execroot.resolve("other").resolve(KonanLauncher.COMPILER_JAR)
+    Files.createDirectories(other.parent)
+    Files.copy(fakeCompiler(), other)
+    val stale = Files.createDirectories(execroot.resolve(DATA_DIR)).resolve("stale")
+    Files.write(stale, "stale".toByteArray(UTF_8))
+    val standardErr = System.err
+    val standardOut = System.out
+
+    val (failed, succeeded) =
+      serve(
+        request(konancArgs("-Xfake-diagnostic=$UNIQUE_NAME_REPORT", "-fail")),
+        request(
+          konancArgs(
+            "@not-a-params-file",
+            "-Xfake-diagnostic=warning: in $execroot/src/hello.kt",
+            konanHome = "other",
+            output = "second.txt",
+          ),
+        ),
+      )
+
+    assertThat(failed.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    assertThat(failed.output)
+      .isEqualTo(
+        "$UNIQUE_NAME_REPORT\nkonanc: Compilation finished with errors\n" +
+          "${KonanLauncher.DUPLICATE_UNIQUE_NAMES_HINT}\n",
+      )
+    assertThat(report()).contains("konan.home=${execroot.resolve("dist")}")
+    assertThat(report()).contains("data-dir=0 entries")
+    assertThat(succeeded.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(succeeded.output).isEqualTo("warning: in src/hello.kt\n")
+    val second = Files.readAllLines(execroot.resolve("second.txt"), UTF_8)
+    assertThat(second).contains("konan.home=${execroot.resolve("other")}")
+    assertThat(second).contains("data-dir=0 entries")
+    assertThat(second).contains("arg=@not-a-params-file")
+    assertThat(Files.exists(execroot.resolve(DATA_DIR))).isFalse()
+    assertThat(Files.exists(execroot.resolve(AUTO_CACHE_DIR))).isFalse()
+    assertThat(System.err).isSameInstanceAs(standardErr)
+    assertThat(System.out).isSameInstanceAs(standardOut)
+  }
+
+  @Test
+  fun keepsTheCompilerLoadedForTheRequestsWithItsDigest() {
+    val responses =
+      serve(
+        request(konancArgs(output = "1.txt"), compilerDigest = "a"),
+        request(konancArgs(output = "2.txt"), compilerDigest = "a"),
+        request(konancArgs(output = "3.txt"), compilerDigest = "b"),
+        request(konancArgs(output = "4.txt"), compilerDigest = "b"),
+        request(konancArgs(output = "5.txt")),
+        request(konancArgs(output = "6.txt")),
+      )
+
+    assertThat(responses.map { it.exitCode }).containsExactly(0, 0, 0, 0, 0, 0)
+    assertThat(compilerRuns("1.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt"))
+      .containsExactly(1, 2, 1, 2, 1, 1)
+      .inOrder()
+  }
+
+  @Test
+  fun loadsTheCompilerAgainAfterARequestThatFailedWithoutACompilationError() {
+    val responses =
+      serve(
+        request(konancArgs(output = "1.txt"), compilerDigest = "a"),
+        request(konancArgs("-fail", output = "2.txt"), compilerDigest = "a"),
+        request(konancArgs("-crash", output = "3.txt"), compilerDigest = "a"),
+        request(konancArgs(output = "4.txt"), compilerDigest = "a"),
+      )
+
+    assertThat(responses.map { it.exitCode })
+      .containsExactly(
+        KonanLauncher.EXIT_OK,
+        KonanLauncher.EXIT_COMPILATION_ERROR,
+        KonanLauncher.EXIT_INTERNAL_ERROR,
+        KonanLauncher.EXIT_OK,
+      ).inOrder()
+    assertThat(responses[2].output).contains("the fake compiler crashed")
+    assertThat(responses[3].output).isEmpty()
+    assertThat(
+      compilerRuns("1.txt", "2.txt", "3.txt", "4.txt"),
+    ).containsExactly(1, 2, 3, 1).inOrder()
+  }
+
+  @Test
+  fun respondsWithWhatTheToolPrintsToTheStandardOutput() {
+    val (response) =
+      serve(
+        request(
+          konancArgs("-Xfake-output=to the standard output", "-Xfake-diagnostic=a diagnostic"),
+        ),
+      )
+
+    assertThat(response.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(response.output).contains("to the standard output\n")
+    assertThat(response.output).contains("a diagnostic\n")
+  }
+
+  @Test
+  fun compilesAKlibOfARequestWithTheKeyOfItsCompiler() {
+    Files.createDirectories(execroot.resolve("btapi"))
+    Files.write(execroot.resolve("btapi/impl.jar"), ByteArray(0))
+    val klibCompiler = RecordingKlibCompiler()
+    val args =
+      klibArgs(
+        sources = listOf("src/hello.kt"),
+        btapiClasspath = listOf("btapi/impl.jar"),
+      )
+    val digests = mapOf("btapi/impl.jar" to "i", COMPILER_JAR to "a")
+
+    val responses =
+      serve(
+        request(args, digests),
+        request(args, digests),
+        request(args, digests + (COMPILER_JAR to "b")),
+        request(args, mapOf(COMPILER_JAR to "a")),
+        klibCompiler = klibCompiler,
+      )
+
+    assertThat(responses.map { it.exitCode }).containsExactly(0, 0, 0, 0)
+    assertThat(responses.map { it.output }.toSet())
+      .containsExactly("compiled with the Build Tools API\n")
+    val keys = klibCompiler.compilations.map { it.first.compilerKey }
+    assertThat(keys[0]).isNotNull()
+    assertThat(keys[1]).isEqualTo(keys[0])
+    assertThat(keys[2]).isNotEqualTo(keys[0])
+    assertThat(keys[3]).isNull()
+  }
+
+  @Test
+  fun refusesAMultiplexRequest() {
+    val (response) = serve(request(konancArgs()).toBuilder().setRequestId(7).build())
+
+    assertThat(response.exitCode).isEqualTo(KonanLauncher.EXIT_INTERNAL_ERROR)
+    assertThat(response.requestId).isEqualTo(7)
+    assertThat(response.output).contains("a multiplex work request")
+    assertThat(Files.exists(execroot.resolve("report.txt"))).isFalse()
+  }
+
+  /** The work request of an action with the arguments [args] and the digests of [inputs]. */
+  private fun request(
+    args: List<String>,
+    inputs: Map<String, String> = emptyMap(),
+  ): WorkRequest =
+    WorkRequest
+      .newBuilder()
+      .addAllArguments(args)
+      .addAllInputs(
+        inputs.map { (path, digest) ->
+          Input
+            .newBuilder()
+            .setPath(path)
+            .setDigest(ByteString.copyFromUtf8(digest))
+            .build()
+        },
+      ).build()
+
+  private fun request(
+    args: List<String>,
+    compilerDigest: String,
+  ): WorkRequest = request(args, mapOf(COMPILER_JAR to compilerDigest))
+
+  /** The run of its compiler each report of [reports] is of, as the fake compiler counts them. */
+  private fun compilerRuns(vararg reports: String): List<Int> =
+    reports.map { report ->
+      Files
+        .readAllLines(execroot.resolve(report), UTF_8)
+        .single { it.startsWith("run-of-this-compiler=") }
+        .substringAfter('=')
+        .toInt()
+    }
+
+  /**
+   * Serves [requests] in one worker in the execroot, and returns its responses. The worker gets the
+   * end of its input after the last response: at the end it interrupts the request it serves.
+   */
+  private fun serve(
+    vararg requests: WorkRequest,
+    klibCompiler: KlibCompiler = KlibCompiler { _, _, _ -> throw AssertionError("no klib") },
+  ): List<WorkResponse> {
+    val written = ByteArrayOutputStream()
+    requests.forEach { it.writeDelimitedTo(written) }
+    val answered = CountDownLatch(1)
+    val input =
+      object : InputStream() {
+        private val bytes = ByteArrayInputStream(written.toByteArray())
+
+        override fun read(): Int = if (bytes.available() > 0) bytes.read() else end()
+
+        override fun read(
+          b: ByteArray,
+          off: Int,
+          len: Int,
+        ): Int = if (bytes.available() > 0) bytes.read(b, off, len) else end()
+
+        private fun end(): Int {
+          answered.await(60, SECONDS)
+          return -1
+        }
+      }
+    val output =
+      object : ByteArrayOutputStream() {
+        override fun flush() {
+          if (responses(toByteArray()).size == requests.size) {
+            answered.countDown()
+          }
+        }
+      }
+    val stderr = ByteArrayOutputStream()
+
+    val exitCode =
+      KonanLauncher.serve(execroot, input, output, PrintStream(stderr, true, "UTF-8"), klibCompiler)
+
+    assertThat(stderr.toString("UTF-8")).isEmpty()
+    assertThat(exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    val responses = responses(output.toByteArray())
+    assertThat(responses).hasSize(requests.size)
+    return responses
+  }
+
+  /** The complete responses at the start of [bytes]. */
+  private fun responses(bytes: ByteArray): List<WorkResponse> {
+    val stream = ByteArrayInputStream(bytes)
+    return generateSequence {
+      try {
+        WorkResponse.parseDelimitedFrom(stream)
+      } catch (e: IOException) {
+        null
+      }
+    }.toList()
+  }
+
   private fun fakeCompiler(): Path =
     Paths.get(Runfiles.preload().unmapped().rlocation(System.getProperty("fake_konan_compiler")))
 
@@ -827,20 +1069,43 @@ class KonanLauncherTest {
     dsymOutput: String? = null,
   ): Result =
     launchWith(
-      listOf("--tool", tool, "--konan-home", "dist") +
-        listOf("--data-dir", DATA_DIR, "--auto-cache-dir", AUTO_CACHE_DIR) +
-        (tempDir?.let { listOf("--temp-dir", it) } ?: emptyList()) +
-        (dsymOutput?.let { listOf("--dsym-output", it) } ?: emptyList()) +
-        stagedDeps.flatMap { listOf("--staged-deps", it) } +
-        cache +
-        "--" +
-        listOf(
-          "-Xkonan-data-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$DATA_DIR",
-          "-Xauto-cache-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$AUTO_CACHE_DIR",
-        ) +
-        toolArgs +
-        listOf("-o", "${KonanLauncher.EXECROOT_PLACEHOLDER}/report.txt"),
+      konancArgs(
+        *toolArgs,
+        tool = tool,
+        stagedDeps = stagedDeps,
+        cache = cache,
+        tempDir = tempDir,
+        dsymOutput = dsymOutput,
+      ),
     )
+
+  /**
+   * The arguments [launch] launches [tool] with, for the distribution [konanHome] and the report
+   * [output] of the fake compiler.
+   */
+  private fun konancArgs(
+    vararg toolArgs: String,
+    tool: String = "konanc",
+    stagedDeps: List<String> = emptyList(),
+    cache: List<String> = emptyList(),
+    tempDir: String? = null,
+    dsymOutput: String? = null,
+    konanHome: String = "dist",
+    output: String = "report.txt",
+  ): List<String> =
+    listOf("--tool", tool, "--konan-home", konanHome) +
+      listOf("--data-dir", DATA_DIR, "--auto-cache-dir", AUTO_CACHE_DIR) +
+      (tempDir?.let { listOf("--temp-dir", it) } ?: emptyList()) +
+      (dsymOutput?.let { listOf("--dsym-output", it) } ?: emptyList()) +
+      stagedDeps.flatMap { listOf("--staged-deps", it) } +
+      cache +
+      "--" +
+      listOf(
+        "-Xkonan-data-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$DATA_DIR",
+        "-Xauto-cache-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$AUTO_CACHE_DIR",
+      ) +
+      toolArgs +
+      listOf("-o", "${KonanLauncher.EXECROOT_PLACEHOLDER}/$output")
 
   /**
    * Compiles [sources] into a klib, report.txt, with the tool arguments of a konanc action and
@@ -854,19 +1119,27 @@ class KonanLauncherTest {
     klibCompiler: KlibCompiler,
   ): Result =
     launchWith(
-      listOf("--tool", "konanc", "--konan-home", "dist") +
-        listOf("--data-dir", DATA_DIR, "--auto-cache-dir", AUTO_CACHE_DIR) +
-        listOf("--klib-output", execroot.resolve("report.txt").toString()) +
-        sources.flatMap { listOf("--source", it) } +
-        btapiClasspath.flatMap { listOf("--btapi-classpath", it) } +
-        "--" +
-        listOf(
-          "-Xkonan-data-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$DATA_DIR",
-          "-Xauto-cache-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$AUTO_CACHE_DIR",
-        ) +
-        toolArgs,
+      klibArgs(*toolArgs, sources = sources, btapiClasspath = btapiClasspath),
       klibCompiler,
     )
+
+  /** The arguments [compileKlib] compiles a klib with. */
+  private fun klibArgs(
+    vararg toolArgs: String,
+    sources: List<String>,
+    btapiClasspath: List<String>,
+  ): List<String> =
+    listOf("--tool", "konanc", "--konan-home", "dist") +
+      listOf("--data-dir", DATA_DIR, "--auto-cache-dir", AUTO_CACHE_DIR) +
+      listOf("--klib-output", execroot.resolve("report.txt").toString()) +
+      sources.flatMap { listOf("--source", it) } +
+      btapiClasspath.flatMap { listOf("--btapi-classpath", it) } +
+      "--" +
+      listOf(
+        "-Xkonan-data-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$DATA_DIR",
+        "-Xauto-cache-dir=${KonanLauncher.EXECROOT_PLACEHOLDER}/$AUTO_CACHE_DIR",
+      ) +
+      toolArgs
 
   private fun launchWith(
     args: List<String>,
@@ -885,6 +1158,7 @@ class KonanLauncherTest {
     const val DSYM_DIR = "out/hello.kexe.dSYM"
     const val CACHE_DIR = "out/greeter.kncache"
     const val CACHE_ABI_DIR = "out/greeter.kncache_abi"
+    const val COMPILER_JAR = "dist/${KonanLauncher.COMPILER_JAR}"
 
     // What konanc 2.5.20-dev-7220 reports for two klibs of one unique_name, before the files.
     const val UNIQUE_NAME_REPORT =

@@ -123,6 +123,17 @@ bool_flag(
     visibility = ["//visibility:public"],
 )
 
+# --@rules_kotlin//kotlin/settings:experimental_native_persistent_workers=True
+# Kotlin/Native klib compilations and static cache actions run in persistent workers: a
+# KonanLauncher process serves the actions of one kind one after another and keeps the compiler
+# loaded between them. Links stay processes of their own. A worker runs in the execroot, not in a
+# sandbox, unless the build has --worker_sandboxing.
+bool_flag(
+    name = "experimental_native_persistent_workers",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
 # Fail rather than pick an implementation when a link sees duplicate top-level declarations. A link
 # whose level is not error, by this setting or by -Xwarning-level=IR_LINKER_WARNING:<level> in its
 # link_opts, reads no static cache: a cache may be compiled against the other implementation.

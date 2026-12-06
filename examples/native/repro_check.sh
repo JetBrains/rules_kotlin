@@ -5,8 +5,9 @@
 # klibs (the private ones too), the executables and test runners and, on macOS, the frameworks and
 # dSYMs byte for byte. It then builds both again with static caches on, and compares those outputs and
 # the caches of the libraries (.kncache) with their ABI trees (.kncache_abi), for the konan targets
-# that have caches, and once more with the caches of optimized code on as well (.kncache_opt and
-# .kncache_opt_abi, of the libraries below //:hello_release). It exits with 1 when an output differs.
+# that have caches, once more with the caches of optimized code on as well (.kncache_opt and
+# .kncache_opt_abi, of the libraries below //:hello_release), and a last time with the klib
+# compilations and cache actions in persistent workers. It exits with 1 when an output differs.
 # Usage: repro_check.sh (bazelisk or bazel on the PATH; it takes a few minutes)
 set -euo pipefail
 
@@ -104,3 +105,6 @@ check "default"
 check "static caches" --@rules_kotlin//kotlin/settings:experimental_native_static_caches=true
 check "optimized static caches" --@rules_kotlin//kotlin/settings:experimental_native_static_caches=true \
   --@rules_kotlin//kotlin/settings:experimental_native_optimized_static_caches=true
+check "persistent workers" --@rules_kotlin//kotlin/settings:experimental_native_static_caches=true \
+  --@rules_kotlin//kotlin/settings:experimental_native_optimized_static_caches=true \
+  --@rules_kotlin//kotlin/settings:experimental_native_persistent_workers=true

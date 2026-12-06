@@ -10,8 +10,8 @@ Every toolchain also carries the KonanLauncher binary its actions run (see klib.
 target of its exec host and, for an Apple target, the environment and execution requirements of an
 action using Xcode. It reads the build settings //kotlin/settings:experimental_native_header_klibs,
 experimental_native_build_tools_api, experimental_native_static_caches,
-experimental_native_optimized_static_caches and experimental_native_duplicate_declarations, so
-every Kotlin/Native rule sees one value of each.
+experimental_native_optimized_static_caches, experimental_native_persistent_workers and
+experimental_native_duplicate_declarations, so every Kotlin/Native rule sees one value of each.
 """
 
 load("@bazel_skylib//lib:dicts.bzl", "dicts")
@@ -160,6 +160,7 @@ def _kt_native_toolchain_impl(ctx):
         konan_host = ctx.attr.konan_host,
         konan_target = konan_target,
         launcher = ctx.attr.launcher[DefaultInfo].files_to_run,
+        persistent_workers = ctx.attr._experimental_native_persistent_workers[BuildSettingInfo].value,
         platform_libs = platform_libs,
         static_caches = static_caches,
         stdlib = stdlib,
@@ -248,6 +249,11 @@ _kt_native_toolchain = rule(
         "_experimental_native_optimized_static_caches": attr.label(
             doc = "whether the libraries below a link also compile into static caches of optimized code, which a link with -opt reads",
             default = Label("//kotlin/settings:experimental_native_optimized_static_caches"),
+            providers = [BuildSettingInfo],
+        ),
+        "_experimental_native_persistent_workers": attr.label(
+            doc = "whether klib compilations and static cache actions run in persistent workers",
+            default = Label("//kotlin/settings:experimental_native_persistent_workers"),
             providers = [BuildSettingInfo],
         ),
         "_experimental_native_static_caches": attr.label(

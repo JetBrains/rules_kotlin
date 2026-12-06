@@ -14,6 +14,11 @@ framework, with the caches of those that have one. The actions are hermetic and 
 
 The arguments go through a params file, and every path into the output tree in them comes from a
 File, so the actions support path mapping (--experimental_output_paths=strip).
+
+With the build setting experimental_native_persistent_workers, the klib compilations and the static
+cache actions run in persistent workers: a launcher process gets the params file of one action
+after another as a work request, and keeps the compiler loaded between them. A link is a process
+either way.
 """
 
 load("//kotlin/internal/utils:utils.bzl", "utils")
@@ -48,6 +53,12 @@ _ENV = {
 
 _EXECUTION_REQUIREMENTS = {
     "supports-path-mapping": "1",
+}
+
+# A singleplex persistent worker: one KonanLauncher process serves one action at a time.
+_WORKER_EXECUTION_REQUIREMENTS = {
+    "requires-worker-protocol": "proto",
+    "supports-workers": "1",
 }
 
 def native_module_name(ctx):
@@ -237,8 +248,26 @@ def _konanc_args(
         args.add("-Xdebug-prefix-map=%s=." % EXECROOT_PLACEHOLDER)
     return args
 
-def _run_konanc(ctx, tc, *, args, inputs, outputs, mnemonic, progress_message, env = {}):
-    """Registers the konanc action of `args`, which the KonanLauncher of the toolchain runs."""
+def konanc_execution_requirements(tc, worker):
+    """The execution requirements of a konanc action of the toolchain `tc`.
+
+    Args:
+      tc: the Kotlin/Native toolchain of the action.
+      worker: whether the action is of a kind that runs in a persistent worker when the toolchain
+        has them on: a klib compilation or a static cache, not a link.
+    Returns:
+      a dict for the `execution_requirements` of the action.
+    """
+    execution_requirements = dict(_EXECUTION_REQUIREMENTS, **tc.execution_requirements)
+    if worker and tc.persistent_workers:
+        execution_requirements.update(_WORKER_EXECUTION_REQUIREMENTS)
+    return execution_requirements
+
+def _run_konanc(ctx, tc, *, args, inputs, outputs, mnemonic, progress_message, env = {}, worker = False):
+    """Registers the konanc action of `args`, which the KonanLauncher of the toolchain runs.
+
+    With `worker`, the action runs in a persistent worker when the toolchain has them on.
+    """
     action_env = dict(_ENV, **tc.action_env)
     action_env.update(env)
     ctx.actions.run(
@@ -247,7 +276,7 @@ def _run_konanc(ctx, tc, *, args, inputs, outputs, mnemonic, progress_message, e
         inputs = inputs,
         outputs = outputs,
         env = action_env,
-        execution_requirements = dict(_EXECUTION_REQUIREMENTS, **tc.execution_requirements),
+        execution_requirements = konanc_execution_requirements(tc, worker),
         mnemonic = mnemonic,
         progress_message = progress_message,
         toolchain = KT_NATIVE_TOOLCHAIN_TYPE,
@@ -320,6 +349,7 @@ def kt_native_compile(
         inputs = depset(srcs, transitive = [klib_deps, plugin_jars, tc.compile_inputs, tc.btapi_classpath]),
         outputs = [output, header] if header else [output],
         mnemonic = "KotlinNativeKlibCompile",
+        worker = True,
         progress_message = progress_message,
     )
 
@@ -407,6 +437,7 @@ def kt_native_cache(
         ),
         outputs = [output, abi_output],
         mnemonic = "KotlinNativeStaticCache",
+        worker = True,
         progress_message = progress_message,
     )
 
