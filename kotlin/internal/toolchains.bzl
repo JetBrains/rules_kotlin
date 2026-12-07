@@ -24,8 +24,8 @@ load("@rules_kotlin//kotlin:toolchains.bzl", "define_kt_toolchain")
 
 define_kt_toolchain(
     name= "custom_toolchain",
-    api_version = "2.1",
-    language_version = "2.1",
+    api_version = "2.3",
+    language_version = "2.3",
 )
 ```
 and then register it in the `WORKSPACE`:
@@ -94,7 +94,7 @@ def _kotlin_toolchain_impl(ctx):
         debug = ctx.attr.debug,
         jvm_target = ctx.attr.jvm_target,
         kotlinbuilder = ctx.attr.kotlinbuilder,
-        builder_args = [],
+        builder_args = ctx.attr.builder_args,
         jdeps_merger = ctx.attr.jdeps_merger,
         ksp2 = ctx.attr.ksp2,
         ksp2_invoker = ctx.attr.ksp2_invoker,
@@ -107,6 +107,7 @@ def _kotlin_toolchain_impl(ctx):
             "supports-path-mapping": "1" if ctx.attr.supports_path_mapping else "0",
             "supports-workers": "1",
         },
+        supports_path_mapping = ctx.attr.supports_path_mapping,
         experimental_use_abi_jars = ctx.attr.experimental_use_abi_jars,
         experimental_treat_internal_as_private_in_abi_jars = ctx.attr.experimental_treat_internal_as_private_in_abi_jars,
         experimental_remove_private_classes_in_abi_jars = ctx.attr.experimental_remove_private_classes_in_abi_jars,
@@ -144,7 +145,7 @@ _kt_toolchain = rule(
     attrs = {
         "api_version": attr.string(
             doc = "this is the -api_version flag [see](https://kotlinlang.org/docs/reference/compatibility.html).",
-            default = "2.4",
+            default = "2.5",
             values = [
                 "1.1",
                 "1.2",
@@ -160,6 +161,7 @@ _kt_toolchain = rule(
                 "2.2",
                 "2.3",
                 "2.4",
+                "2.5",
             ],
         ),
         "btapi_runtime": attr.label(
@@ -170,6 +172,12 @@ _kt_toolchain = rule(
             release.""",
             providers = [BtapiRuntimeInfo],
             cfg = "exec",
+        ),
+        "builder_args": attr.string_list(
+            doc = """Arguments passed to the launchers of the worker binaries (the Kotlin builder, the
+            jdeps merger and KSP2), ahead of the action arguments. `--jvm_flag=<flag>` passes `<flag>`
+            to their JVM.""",
+            default = [],
         ),
         "debug": attr.string_list(
             doc = """Debugging tags passed to the builder. Two tags are supported. `timings` will cause the builder to
@@ -298,7 +306,7 @@ _kt_toolchain = rule(
             cfg = "target",
         ),
         "jvm_target": attr.string(
-            doc = "the -jvm_target flag. This is only tested at 1.8.",
+            doc = "Default JVM bytecode target for Kotlin compilation (-jvm-target).",
             default = "1.8",
             values = [
                 "1.6",
@@ -319,6 +327,9 @@ _kt_toolchain = rule(
                 "23",
                 "24",
                 "25",
+                "26",
+                "27",
+                "28",
             ],
         ),
         "kotlin_home": attr.label(
@@ -352,13 +363,14 @@ _kt_toolchain = rule(
         ),
         "language_version": attr.string(
             doc = "this is the -language_version flag [see](https://kotlinlang.org/docs/reference/compatibility.html)",
-            default = "2.4",
+            default = "2.5",
             values = [
                 "2.0",
                 "2.1",
                 "2.2",
                 "2.3",
                 "2.4",
+                "2.5",
             ],
         ),
         "supports_path_mapping": attr.bool(
@@ -461,7 +473,8 @@ def define_kt_toolchain(
         jacocorunner = None,
         exec_compatible_with = None,
         target_compatible_with = None,
-        target_settings = None):
+        target_settings = None,
+        builder_args = None):
     """Define the Kotlin toolchain.
 
     The legacy invocation runs the compiler of the bundled CLI distribution. When the Build Tools
@@ -482,6 +495,9 @@ def define_kt_toolchain(
             extension tag `btapi_impl_version` declares. A runtime built on either with `base`
             replaces single artifacts. A runtime is an explicit choice of the Build Tools API
             compilation, see `experimental_build_tools_api`.
+        builder_args: arguments passed to the launchers of the worker binaries, ahead of the
+            action arguments. `--jvm_flag=<flag>` passes `<flag>` to the worker JVMs, for example
+            `["--jvm_flag=-XX:-MaxFDLimit"]` on a macOS JDK without JDK-8324577.
         **kwargs: see the attributes of the toolchain rule.
     """
     impl_name = name + "_impl"
@@ -505,6 +521,7 @@ def define_kt_toolchain(
         language_version = language_version,
         api_version = api_version,
         jvm_target = jvm_target,
+        builder_args = builder_args,
         debug = _DEBUG_SELECT,
         experimental_use_abi_jars = select({
             _EXPERIMENTAL_USE_ABI_JARS: True,

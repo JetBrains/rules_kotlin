@@ -85,9 +85,9 @@ load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain")
 
 define_kt_toolchain(
     name = "kotlin_toolchain",
-    api_version = KOTLIN_LANGUAGE_LEVEL,  # "1.9", "2.0", "2.1", "2.2", or "2.3"
-    jvm_target = JAVA_LANGUAGE_LEVEL, # "1.8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", or "25"
-    language_version = KOTLIN_LANGUAGE_LEVEL,  # "2.0", "2.1", "2.2", "2.3", or "2.4"
+    api_version = KOTLIN_LANGUAGE_LEVEL,  # "2.2", "2.3", "2.4", or "2.5"
+    jvm_target = JAVA_LANGUAGE_LEVEL,  # e.g. "17", "21", or "28", depending on the Kotlin compiler version
+    language_version = KOTLIN_LANGUAGE_LEVEL,  # "2.2", "2.3", "2.4", or "2.5"
 )
 ```
 
@@ -411,6 +411,28 @@ And pass the Bazel flags to activate both features:
 build --experimental_worker_multiplex_sandboxing
 build --experimental_output_paths=strip
 ```
+
+## Too many open files on macOS
+
+Older macOS OpenJDK builds could limit the JVM's raised file-descriptor soft limit to `OPEN_MAX`
+(typically 10,240). Builds that need more open descriptors can then fail with
+`Too many open files`. The fix ([JDK-8324577](https://bugs.openjdk.org/browse/JDK-8324577)) is in
+JDK 23 and was backported to 17.0.13 and 21.0.5. Upstream JDK 18-20 and 22 did not receive it.
+Vendor builds may differ.
+
+If you can't upgrade, remove the cap from the worker JVMs with a macOS-only toolchain:
+
+```python
+load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain")
+
+define_kt_toolchain(
+    name = "kotlin_toolchain_macos",
+    builder_args = ["--jvm_flag=-XX:-MaxFDLimit"],
+    exec_compatible_with = ["@platforms//os:macos"],
+)
+```
+
+and register it in `MODULE.bazel` with `register_toolchains("//:kotlin_toolchain_macos")`.
 
 # KSP (Kotlin Symbol Processing)
 
