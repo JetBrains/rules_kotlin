@@ -341,8 +341,9 @@ its graph asks for, as Gradle does, and reports nothing when the `artifacts` nam
 - First-party sources compile against the version the install resolves, and fail to compile on a
   declaration that only a lower one has. A published library compiled against a lower version
   gets the higher one too, as with Gradle, and a declaration it calls that only the lower version
-  has fails when the program calls it: `NoSuchMethodError` on the JVM, `IrLinkageError` on
-  Kotlin/Native. No build step reports that.
+  has fails when the program calls it: `NoSuchMethodError` on the JVM. Kotlin/Native reports the
+  unresolved use at link time by default; with partial linkage set to `warning`, it can still throw
+  `IrLinkageError` at runtime (see [partial linkage](kmp.md#partial-linkage)).
 
 **Two installs.** Each install is resolved on its own and imports its libraries into repositories
 of its own, so two installs can resolve one library to two versions, and import the same version

@@ -122,6 +122,12 @@ def with_duplicate_declarations(config_settings, level):
     settings[str(Label("//kotlin/settings:experimental_native_duplicate_declarations"))] = level
     return settings
 
+def with_partial_linkage(config_settings, level):
+    """`config_settings` with the build setting experimental_native_partial_linkage set to `level`."""
+    settings = dict(config_settings)
+    settings[str(Label("//kotlin/settings:experimental_native_partial_linkage"))] = level
+    return settings
+
 def with_native_btapi(config_settings, enabled):
     """`config_settings` with the build setting experimental_native_build_tools_api on or off."""
     settings = dict(config_settings)

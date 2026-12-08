@@ -334,6 +334,32 @@ class KonanLauncherTest {
   }
 
   @Test
+  fun appendsTheHintAfterAPartialLinkageErrorOncePerAction() {
+    val diagnostic = "e: Function 'x' can not be called: No function found for symbol 'foo/x'"
+    val result = launch("-Xfake-diagnostic=$diagnostic", "-Xfake-diagnostic=$diagnostic", "-fail")
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    assertThat(result.stderr).contains(diagnostic)
+    assertThat(result.stderr.indexOf(KonanLauncher.PARTIAL_LINKAGE_HINT))
+      .isGreaterThan(result.stderr.indexOf(diagnostic))
+    assertThat(result.stderr.lineSequence().count { it == KonanLauncher.PARTIAL_LINKAGE_HINT })
+      .isEqualTo(1)
+  }
+
+  @Test
+  fun appendsTheHintAfterAPartialLinkageWarningWithoutChangingTheExitCode() {
+    val diagnostic = "w: Function 'x' can not be called: No function found for symbol 'foo/x'"
+    val result = launch("-Xfake-diagnostic=$diagnostic")
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(result.stderr).contains(diagnostic)
+    assertThat(result.stderr.indexOf(KonanLauncher.PARTIAL_LINKAGE_HINT))
+      .isGreaterThan(result.stderr.indexOf(diagnostic))
+    assertThat(result.stderr.lineSequence().count { it == KonanLauncher.PARTIAL_LINKAGE_HINT })
+      .isEqualTo(1)
+  }
+
+  @Test
   fun doesNotAppendTheHintForAnotherDiagnostic() {
     val result = launch("-Xfake-diagnostic=w: unused declaration")
 
@@ -341,6 +367,7 @@ class KonanLauncherTest {
     assertThat(result.stderr).contains("w: unused declaration")
     assertThat(result.stderr).doesNotContain(KonanLauncher.DUPLICATE_DECLARATIONS_HINT)
     assertThat(result.stderr).doesNotContain(KonanLauncher.DUPLICATE_UNIQUE_NAMES_HINT)
+    assertThat(result.stderr).doesNotContain(KonanLauncher.PARTIAL_LINKAGE_HINT)
   }
 
   @Test
@@ -454,6 +481,21 @@ class KonanLauncherTest {
     ).isTrue()
     assertThat(KonanLauncher.reportsDuplicateDeclarations("w: unused declaration")).isFalse()
     assertThat(KonanLauncher.reportsDuplicateDeclarations("e: $UNIQUE_NAME_REPORT: a, b")).isFalse()
+  }
+
+  @Test
+  fun recognizesPartialLinkageReports() {
+    assertThat(
+      KonanLauncher.reportsPartialLinkage(
+        "e: Function 'x' can not be called: No function found for symbol 'foo/x'",
+      ),
+    ).isTrue()
+    assertThat(
+      KonanLauncher.reportsPartialLinkage(
+        "w: Property 'y' is not available: No property found for symbol 'foo/y'",
+      ),
+    ).isTrue()
+    assertThat(KonanLauncher.reportsPartialLinkage("w: unused declaration")).isFalse()
   }
 
   @Test

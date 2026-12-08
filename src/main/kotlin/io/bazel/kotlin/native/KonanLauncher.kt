@@ -78,8 +78,8 @@ import kotlin.system.exitProcess
  * A program link with `--dsym-output` replaces the dSYM directory before konanc runs, requires
  * debug symbols in it after konanc succeeds, and removes `Contents/Resources/Relocations`.
  *
- * When the compiler reports duplicate top-level declarations, or two klibs of one `unique_name`,
- * the launcher appends a Bazel-specific hint for each of the two after the tool output, once per
+ * When the compiler reports duplicate top-level declarations, two klibs of one `unique_name`, or
+ * partial linkage, the launcher appends a Bazel-specific hint after the tool output, once per
  * action.
  *
  * It exits with [EXIT_OK] when the tool succeeds, [EXIT_COMPILATION_ERROR] when the tool reports
@@ -114,6 +114,7 @@ object KonanLauncher {
     Regex(
       """The same 'unique_name=.*' found in more than one library""",
     )
+  private val PARTIAL_LINKAGE = Regex("""No \w+ found for symbol""")
 
   const val DUPLICATE_DECLARATIONS_HINT =
     "konan_launcher: Duplicate top-level declarations can resolve differently " +
@@ -139,6 +140,14 @@ object KonanLauncher {
       "-Xklib-duplicated-unique-name-strategy chooses no version, and a link that " +
       "accepts the klibs with it reads no static cache. See Module names in " +
       "docs/kmp.md and Conflicting libraries in docs/kmp_dependencies.md."
+
+  const val PARTIAL_LINKAGE_HINT =
+    "konan_launcher: A linked klib refers to a declaration that no linked klib provides. Add the " +
+      "library that provides it to this link. To keep this as a warning, set " +
+      "--@rules_kotlin//kotlin/settings:experimental_native_partial_linkage=warning or set " +
+      "-Xpartial-linkage-loglevel=warning in the target's link_opts. For Maven deps, include the " +
+      "library in the same kmp_maven.install graph or substitute a compatible library. See " +
+      "Partial linkage in docs/kmp.md."
 
   // The exceptions the tools throw for errors in their input, which they have reported already.
   private val COMPILATION_ERRORS =
@@ -405,6 +414,8 @@ object KonanLauncher {
   fun reportsDuplicateUniqueNames(line: String): Boolean =
     DUPLICATE_UNIQUE_NAMES.containsMatchIn(line)
 
+  fun reportsPartialLinkage(line: String): Boolean = PARTIAL_LINKAGE.containsMatchIn(line)
+
   /**
    * Runs [tool] with `System.err` and the stream it gets writing to [err], with the paths under
    * [root] relative to it, and appends the hints for what the tool reported there.
@@ -434,6 +445,9 @@ object KonanLauncher {
         if (lines.sawDuplicateDeclarations) {
           err.println(DUPLICATE_DECLARATIONS_HINT)
         }
+        if (lines.sawPartialLinkage) {
+          err.println(PARTIAL_LINKAGE_HINT)
+        }
       } finally {
         System.setErr(original)
       }
@@ -449,6 +463,8 @@ object KonanLauncher {
     var sawDuplicateDeclarations = false
       private set
     var sawDuplicateUniqueNames = false
+      private set
+    var sawPartialLinkage = false
       private set
 
     @Synchronized
@@ -479,6 +495,9 @@ object KonanLauncher {
         }
         if (reportsDuplicateUniqueNames(text)) {
           sawDuplicateUniqueNames = true
+        }
+        if (reportsPartialLinkage(text)) {
+          sawPartialLinkage = true
         }
         out.print(text)
         line.reset()

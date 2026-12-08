@@ -583,6 +583,22 @@ in their environment.
 - **After a failure.** A worker that served an action which failed for another reason than an
   error in its sources loads the compiler again for the next action.
 
+### Partial linkage
+
+A klib can call a declaration that none of the libraries in the link provides. Kotlin/Native
+reports the unresolved use as a partial linkage issue; by default every link fails on it, including
+when the use is in code the program never calls. Set
+`--@rules_kotlin//kotlin/settings:experimental_native_partial_linkage=warning` to keep linking and
+report the issue as a warning. A target can choose its own behavior with
+`-Xpartial-linkage-loglevel=warning` in `link_opts`, or use konanc's warning-level and suppression
+options for `MINOR_PARTIAL_LINKAGE_ISSUE` and `MAJOR_PARTIAL_LINKAGE_ISSUE`.
+
+When konanc reports an unresolved use, the launcher appends a hint with these remedies. Add the
+library that provides the declaration to the link. For Maven libraries, make it part of the same
+`kmp_maven.install` graph, or replace a library with a compatible one through `substitutions` (see
+[conflicting libraries](kmp_dependencies.md#conflicting-libraries)). Lowering the level does not
+provide the missing declaration: calling it at runtime can still throw `IrLinkageError`.
+
 ### Duplicate declarations
 
 Two klibs can declare the same top-level signature. Kotlin/Native reports this as

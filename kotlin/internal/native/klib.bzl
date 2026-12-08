@@ -37,6 +37,13 @@ _AUTO_CACHE_DIR = "%s.konan_cache"
 _TEMP_DIR = "%s.konan_tmp"
 _DEBUG_EXECROOT = "/__execroot__"
 _IR_LINKER_WARNING_LEVEL = "-Xwarning-level=IR_LINKER_WARNING:"
+_PARTIAL_LINKAGE_LOG_LEVEL = "-Xpartial-linkage-loglevel="
+_WARNING_LEVEL = "-Xwarning-level="
+_SUPPRESS_WARNING = "-Xsuppress-warning="
+_PARTIAL_LINKAGE_DIAGNOSTICS = [
+    "MINOR_PARTIAL_LINKAGE_ISSUE",
+    "MAJOR_PARTIAL_LINKAGE_ISSUE",
+]
 _DUPLICATED_UNIQUE_NAME_STRATEGY = "-Xklib-duplicated-unique-name-strategy="
 _OPTIMIZE = "-opt"
 
@@ -137,6 +144,30 @@ def duplicate_declarations_level(tc, opts):
         if opt.startswith(_IR_LINKER_WARNING_LEVEL):
             return opt[len(_IR_LINKER_WARNING_LEVEL):]
     return tc.duplicate_declarations
+
+def partial_linkage_level(tc, opts):
+    """The partial linkage level of a link, unless its options target the diagnostics themselves.
+
+    Args:
+      tc: the Kotlin/Native toolchain of the link.
+      opts: the konanc options of the link.
+
+    Returns:
+      The build setting level, or None when `opts` set a partial linkage level, warning level or
+      suppression of a partial linkage diagnostic.
+    """
+    for opt in opts:
+        if opt.startswith(_PARTIAL_LINKAGE_LOG_LEVEL):
+            return None
+        if opt.startswith(_WARNING_LEVEL):
+            diagnostic = opt[len(_WARNING_LEVEL):].partition(":")[0]
+            if diagnostic in _PARTIAL_LINKAGE_DIAGNOSTICS:
+                return None
+        if opt.startswith(_SUPPRESS_WARNING):
+            diagnostics = opt[len(_SUPPRESS_WARNING):].split(",")
+            if any([diagnostic in _PARTIAL_LINKAGE_DIAGNOSTICS for diagnostic in diagnostics]):
+                return None
+    return tc.partial_linkage
 
 def accepts_duplicate_unique_names(opts):
     """Whether konanc accepts two klibs of one unique_name among its libraries with `opts`.
@@ -499,6 +530,9 @@ def kt_native_link(
     error_level = _IR_LINKER_WARNING_LEVEL + "error"
     if duplicate_declarations_level(tc, extra_args + opts) == "error" and error_level not in extra_args + opts:
         args.add(error_level)
+    partial_linkage_log_level = partial_linkage_level(tc, extra_args + opts)
+    if partial_linkage_log_level != None:
+        args.add(_PARTIAL_LINKAGE_LOG_LEVEL + partial_linkage_log_level)
     args.add_all(extra_args)
 
     # konanc needs the included klib as an absolute path, and not also with -l: it would see two

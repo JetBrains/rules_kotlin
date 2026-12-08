@@ -7,6 +7,7 @@ load(":framework_test.bzl", "native_framework_test_suite")
 load(":import_test.bzl", "native_import_test_suite")
 load(":label_flag_test.bzl", "label_flag_test_suite")
 load(":library_test.bzl", "native_library_test_suite")
+load(":partial_linkage_test.bzl", "partial_linkage_test_suite")
 load(":sourceless_test.bzl", "native_sourceless_test_suite")
 load(":toolchain_test.bzl", "native_toolchain_test_suite")
 load(":worker_test.bzl", "native_worker_test_suite")
@@ -71,3 +72,5 @@ native_worker_test_suite(name = "native_worker_tests")
 duplicate_declarations_test_suite(name = "duplicate_declarations_tests")
 
 label_flag_test_suite(name = "label_flag_tests")
+
+partial_linkage_test_suite(name = "partial_linkage_tests")

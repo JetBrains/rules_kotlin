@@ -147,6 +147,19 @@ string_flag(
     visibility = ["//visibility:public"],
 )
 
+# --@rules_kotlin//kotlin/settings:experimental_native_partial_linkage=error
+# Fail when a link uses a declaration that none of its klibs provides. Set the level to warning to
+# keep linking and report the issue, or use konanc's partial linkage options in a target's link_opts.
+string_flag(
+    name = "experimental_native_partial_linkage",
+    build_setting_default = "error",
+    values = [
+        "error",
+        "warning",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # The Kotlin platform a target is built for, the Bazel form of the Gradle attribute
 # org.jetbrains.kotlin.platform.type: jvm (the JVM and Android rules) or native. The Kotlin/Native
 # rules set it to native for themselves and their deps with a rule transition, so it needs no setting
