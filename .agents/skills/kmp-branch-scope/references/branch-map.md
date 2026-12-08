@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `382034d7` (2026-12-06). It covers 66 commits, from `09145518` to `382034d7`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 333 files: 281 added and 52 upstream files modified/deleted/renamed.
+Snapshot: `715153b3` (2026-12-08). It covers 71 commits, from `09145518` to `715153b3`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 336 files: 284 added and 52 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -513,7 +513,65 @@ upgrade script.
       build without the setting; every mode checks the execution requirements through `aquery`).
     - `examples/native/repro_check.sh` builds a fourth time, with the setting. "Persistent workers" in
       `docs/kmp.md`, the settings table, the CHANGELOG line. `docs/kotlin.md` is unchanged: no rule doc changed.
-    - The commit is unsigned. It has the co-author trailer of Junie, unlike the commits before it.
+    - The commit is unsigned and has no co-author trailer, like `f5cb634a`.
+67. `3cbcebd5` Record the persistent workers for Kotlin/Native klib compilations and cache actions in the branch map
+    - This map up to `382034d7`, covering `023a8cc5` and `382034d7`.
+68. `514f836a` Fail Kotlin/Native links on partial linkage issues by default
+    - Revises `73246a89` and `77f6d27e`: every Kotlin/Native link gets
+      `-Xpartial-linkage-loglevel=error` unless its `link_opts` set a level or target a partial-linkage diagnostic.
+      The setting can lower all links to `warning`; target options can lower one link.
+    - `KonanLauncher` appends a remedy hint after a partial linkage report. Cache actions keep their existing error
+      level for `kt_native_library` and konanc's default for `kt_klib_import`; cache reads are unchanged.
+    - Adds analysis and launcher tests, plus `NativePartialLinkageTest` for a prebuilt klib with an unresolved use.
+      Updates `docs/kmp.md`, `docs/kmp_dependencies.md` and the Kotlin/Native CHANGELOG entry.
+    - `examples/native/repro_check.sh` passed on the tree of `81ddf342` in all four modes. The source/docs and
+      KMP example test evidence for the combined tree is recorded under `81ddf342` below.
+    - Linux x86_64 validation was left to `715153b3`.
+69. `81ddf342` Fail at analysis when cached links set cache-flavor options
+    - `cache_flavor_options` follows the pinned compiler's `setupCommonOptionsForCaches` list. A link with static
+      caches on and a `link_opts` cache-flavor option fails at analysis; the diagnostic names the option and remedies.
+    - The existing tag `kt_native_static_cache_incompatible` on a linking rule opts that link out of cache reads.
+      `-opt` and `-g` keep their handling, and disabling caches leaves the link unchanged.
+    - `cache_test.bzl` checks the option forms, negative forms, analysis failure, tag opt-out and caches-off case.
+      Updates the static-cache docs, setting comments and Kotlin/Native CHANGELOG entry.
+    - `bazel test //src/... //docs/...` passed (637/637; all results cached); `native_cache_tests` passed (50/50);
+      buildifier passed. `repro_check.sh` passed all four modes with byte-identical outputs across checkout paths:
+      default (90 files/55 outputs), static caches (225/73), optimized static caches (255/77), workers (255/77).
+    - The experiment with a worktree override showed `//app:native_bar_foo2` failing with the partial-linkage hint,
+      and `//app:native_bar` passing, both without caches and with static caches.
+    - `//examples:native` passed (3/3). The KMP example failed because Coursier timed out fetching
+      `rules_android_maven`; the KMP-app test stalled after Maven Google returned 404s during dependency downloads.
+      These were not completed due to external dependency fetching.
+    - Left out: cache-flavor options outside the compiler's list are not checked.
+70. `809a8b3f` Name unmet Kotlin/Native dependencies after partial linkage
+    - Revises `514f836a`: after a partial-linkage report, `KonanLauncher` reads `default/manifest` of the action's
+      `-l`/`-Xinclude` klibs and names each unmet `depends`, with zipped and unpacked klib support.
+    - The hint is produced only after a linkage report and is diagnostic only. It exempts stdlib and platform klibs;
+      manifests that cannot be read add no failure. State stays local to the action/worker request.
+    - `KonanLauncherTest` covers error and warning output, zipped/unpacked manifests, distribution exemptions, no
+      manifest read without a linkage report, and request isolation. `NativePartialLinkageTest` asserts a missing
+      dependency is named. `docs/kmp.md` explains why this is not a hard dependency check.
+    - `bazel test //src/... //docs/...` passed 636/637; the sole failure was AndroidLocalTestCoverageTest retrying on
+      Maven Central HTTP 429. `//examples:native //examples:kmp //examples:kmp_app` passed (5/5); the experiment
+      verified the partial-linkage hint with and without caches. Targeted ktlint and Buildifier checks passed.
+    - Left out: Linux x86_64 validation was left to `715153b3`. Repository-wide buildifier reports existing warnings in
+      unrelated files; all changed Starlark/BUILD files passed a targeted check.
+71. `715153b3` Validate Kotlin/Native cache and worker modes on Linux
+    - Adds `examples/native/e2e_linux_docker_matrix.sh`, which runs all compatible tests in a `linux/amd64` container
+      with default behavior, static caches, optimized static caches, and persistent workers.
+    - The Linux x86_64 distribution has `linux_x64-gSTATIC-system` and `linux_x64-optSTATIC-system`; the Linux arm64
+      target has neither. The Linux x64 cached links and binaries pass, and the Linux arm64 cross-target ELF test passes.
+    - All four matrix modes passed 20 tests each; nine Apple-only tests were skipped. The worker mode used explicit
+      worker-only strategies, worker sandboxing, and path mapping, and started 34 workers. `//examples:native`,
+      `//examples:kmp` and `//examples:kmp_app` passed (5/5).
+    - `bazel test //src/... //docs/...` passed 636/637, including the native partial-linkage test. The only failure,
+      `android_local_test_coverage_test`, retried and failed before its assertions because Maven Central returned 429
+      for Robolectric jars. `bash -n` and `git diff --check` passed.
+    - `docs/kmp.md` records the Linux cache availability, test results, emulation caveat and the pinned compiler's
+      single `IR_LINKER_WARNING` reporter and message.
+    - Left out: a native Linux x86_64 host was unavailable; the matrix ran under amd64 emulation on an arm64 Docker
+      engine. The Android coverage test remains blocked by Maven HTTP 429.
+    - `514f836a`, `81ddf342`, `809a8b3f` and `715153b3` are signed and have no co-author trailer.
 
 ## Current public surface
 
@@ -573,7 +631,8 @@ upgrade script.
   - `experimental_native_static_caches` (off): the libraries below a Kotlin/Native link compile into static caches,
     which the link reads, for a konan target whose distribution has a system cache and a link without `-opt` that
     fails on duplicate declarations and accepts no two klibs of one `unique_name` in `link_opts`. A
-    `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
+    cache-flavor option in a link's `link_opts` fails at analysis unless the linking rule has the cache-incompatible
+    tag. A `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
     the link of its test bundle.
   - `experimental_native_optimized_static_caches` (off): with `experimental_native_static_caches`, the libraries
     with a static cache also compile into one of optimized code, below a link with `-opt` only, and such a link
@@ -587,8 +646,10 @@ upgrade script.
     duplicate declaration reports to errors unless a target sets its own `IR_LINKER_WARNING` level in `link_opts`.
     A link whose level is not `error`, or whose `link_opts` accept two klibs of one `unique_name`, reads no static
     cache and compiles every klib.
-- Tags: `kt_native_header_klib_incompatible`, `kt_native_static_cache_incompatible`, and the existing
-  `kt_abi_plugin_incompatible`.
+  - `experimental_native_partial_linkage` (`error` by default, or `warning`): Kotlin/Native links fail on unresolved
+    uses unless their `link_opts` set a partial linkage level, warning level or suppression.
+- Tags: `kt_native_header_klib_incompatible`, `kt_native_static_cache_incompatible` (turns cache reads off for a link,
+  or a library cache off for a library and its dependents), and the existing `kt_abi_plugin_incompatible`.
 - Exec hosts are `linux-x86_64` and `macos-aarch64`. Konan targets: `linux_x64` and `linux_arm64` on both hosts;
   `macos_arm64`, `ios_arm64` and `ios_simulator_arm64` on macOS only. `ios_x64` is in the hierarchy but rejected in `platforms`.
 - Versions:
@@ -615,7 +676,7 @@ upgrade script.
 | Launcher | `src/main/kotlin/io/bazel/kotlin/native/`: `KonanLauncher.kt`, `BtapiKlibCompiler.kt`, `StaticCache.kt` |
 | Test suite | `src/main/kotlin/io/bazel/kotlin/kmp/`: `MultiplatformTestSuite.kt` |
 | Upgrade tool | `src/main/kotlin/io/bazel/kotlin/upgrade/`, `scripts/upgrade_kotlin.sh` |
-| Tests | `src/test/starlark/internal/{native,kmp}/`, `src/test/starlark/internal/jvm/{kmp_fragments_test,toolchain_language_level_test}.bzl`, `src/test/starlark/{native_repositories_test,native_konan_properties,kmp_maven_test,kmp_maven_manifest}.bzl`, `src/test/starlark/rules/import_exports_tests.bzl`, `src/test/kotlin/io/bazel/kotlin/{native,upgrade,kmp}/`, `src/test/kotlin/io/bazel/kotlin/builder/tasks/AbsoluteFragmentSourcesTest.kt`, `src/test/integration/{CompileAvoidanceTest,NativeCompilationModesTest,NativeXctestTest,NativeDuplicateDeclarationsTest,AndroidLocalTestCoverageTest}.kt` |
+| Tests | `src/test/starlark/internal/{native,kmp}/`, `src/test/starlark/internal/jvm/{kmp_fragments_test,toolchain_language_level_test}.bzl`, `src/test/starlark/{native_repositories_test,native_konan_properties,kmp_maven_test,kmp_maven_manifest}.bzl`, `src/test/starlark/rules/import_exports_tests.bzl`, `src/test/kotlin/io/bazel/kotlin/{native,upgrade,kmp}/`, `src/test/kotlin/io/bazel/kotlin/builder/tasks/AbsoluteFragmentSourcesTest.kt`, `src/test/integration/{CompileAvoidanceTest,NativeCompilationModesTest,NativeXctestTest,NativeDuplicateDeclarationsTest,NativePartialLinkageTest,AndroidLocalTestCoverageTest}.kt` |
 | Examples | `examples/native` (including `variants`), `examples/kmp`, `examples/kmp_app` |
 | Other | `docs/kmp.md`, `docs/kmp_dependencies.md`, `docs/upgrading_kotlin.md`, `third_party/rules_android_bzl_library_visibility.patch`, `.agents/skills/kmp-branch-scope/` (this skill) |
 
@@ -648,7 +709,7 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `KotlinAbstractTestBuilder.java`, `KotlinJvmTestBuilder.java`: 2.0 becomes 2.2.
   - Root `BUILD`: the ktlint fix target of the upgrade tool.
   - `examples/{android/bzl,dagger,deps/bzl}`: language level 2.3.
-- **Settings**: `kotlin/settings/BUILD.bazel` and `BUILD.release.bazel` declare the five settings and `:android`.
+- **Settings**: `kotlin/settings/BUILD.bazel` and `BUILD.release.bazel` declare the eight settings and `:android`.
 - **Packaging**:
   - `kotlin/BUILD`, `kotlin/BUILD.release.bazel` (keeps `kmp.bzl` out of the release filegroup).
   - `kotlin/internal/BUILD` and `BUILD.release.bazel`.
@@ -739,6 +800,10 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   error where the Kotlin Toolchain warns. A dep may be in two lists that are not above each other; a source may not
   (`262e0f73`).
 - `examples/native` is a user-facing sample: matrix and flag tests go to `src/test/integration`, not into the example.
+- Partial linkage (`514f836a`): the build setting selects the default for links, while `link_opts` can lower a single
+  link or configure konanc's two partial-linkage diagnostics. The level is link-only: it does not change cache actions
+  or whether a link reads caches. Warning behavior preserves konanc's unresolved references, which can still throw
+  `IrLinkageError` at runtime.
 - `kt_multiplatform_test` (`a926cb0e`):
   - It stands alone, with its own `platforms` and `aliases`: a macro cannot read the declaration of the library.
   - The associate of each test is the library of its platform, not the alias, which gives a `kt_android_local_test` the
@@ -795,6 +860,12 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `-Xpartial-linkage-loglevel=error` for the cache of a `kt_native_library`, and the default for a `kt_klib_import`.
   - The private klib of a linking rule has no cache: the link compiles it.
   - No patched compiler in rules_kotlin for the speed of cache actions.
+  - Cache-flavor options (`81ddf342`) are the values `setupCommonOptionsForCaches` compares in the pinned compiler:
+    with caches on, an affected `link_opts` option fails at analysis, unless the link has
+    `kt_native_static_cache_incompatible`. Options outside that compiler list are not checked, and even an option at
+    its default value fails because analysis does not know konanc's defaults. `-opt` and `-g` are not in the list.
+  - `715153b3` checked the Linux x86_64 distribution in emulated `linux/amd64`: it has the `linux_x64` debug system
+    cache but not the `linux_arm64` cache. The x64 cached links and binaries and the arm64 ELF check passed.
   - `kt_native_xctest_library` adds `-Wl,-dead_strip` to the link of its test bundle only when its own link reads
     caches (`link_reads_caches`, `a3065249`). Not always: a build with the setting off keeps the arguments of its
     bundle link, and a bundle that links today is not stripped. Not the `linkerOpts` of the klibs: analysis does not
@@ -937,6 +1008,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - With the setting off nothing changes: `aquery` of `examples/native` with param files gave the same output for
     `382034d7` and `023a8cc5`, with no setting (54 actions) and with both cache settings (72). With the setting on,
     only the `ExecutionInfo` of the 33 compilations and 18 cache actions differs.
+  - `715153b3` also passed the full Linux example matrix in emulated `linux/amd64` worker mode, using worker-only
+    strategies, sandboxing and path mapping; 34 workers started. Native x86_64 hardware was not available.
 - Kotlin/Native releases (`a16db5c5`):
   - `experimental_native_build_tools_api=false` and the konanc klib compilation it selects stay: a tested opt-out of
     the in-process compilation (`NativeCompilationModesTest`), not version compatibility. A release needs the runtime
@@ -956,13 +1029,17 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 - The messages of `1e3c123d` (a folded rename) and `e0f1b4c7` (the resolver) are stale. Reword them only when the user
   asks. `examples/kmp_app/README.md` also still says `kt_android_local_test` does not propagate rule `env` (and
   `AndroidPlatformTest.kt` checks `TEST_TMPDIR` instead), written in `b9da1fb9` before `5271895a`.
+- The messages of three commits differ from the form of `delivery.md` (`scope.sh delivery`): `81ddf342` and `809a8b3f`
+  are not wrapped at 100 columns, `809a8b3f` has neither `Tests:` nor `Evidence:`, and `715153b3` has no body, with
+  its three sections on one line and a literal `\n` between them. The four commits from `514f836a` to `715153b3` are
+  one task that landed as four commits. Reword or squash them only when the user asks.
 - Kotlin/Native is pinned to the dev build `2.5.20-dev-7220`, for its Build Tools API: the newest 2.5.20 dev build of
   the Kotlin dev Maven repository on 2026-12-04. `scripts/upgrade_kotlin.sh upgrade-native <new>` moves it and pins
   `<new>` alone. `2.5.20-Beta1-1`, which the dev repository also lists, is no dev build and was not tried.
 - Kotlin/Native `2.5.20-dev-7220` (`a16db5c5`):
-  - It ran on a macOS arm64 host with Bazel 9.3.2, and through `//examples:native` with Bazel 7 and 8. A Linux exec
-    host did not run (`examples/native/e2e_linux_docker.sh`): its distribution was checked by its checksum and its
-    `konan.properties` only. `bazel test //src/... //docs/...` did not run on Bazel 7 and 8.
+  - It ran on a macOS arm64 host with Bazel 9.3.2, and through `//examples:native` with Bazel 7 and 8. A `linux/amd64`
+    Docker container emulated on an arm64 engine ran the four-mode matrix with Bazel 9.3.2; a native Linux x86_64 host
+    and `bazel test //src/... //docs/...` on Bazel 7 and 8 were not tried.
   - A release other than the pinned one, selected with `btapi_sha256` or kept with `--keep`, has unit tests only.
   - `scripts/upgrade_kotlin.sh check-compat 2.4.21` did not run beyond the overrides it starts from: it would test the
     JVM compiler of 2.4.21 with the pinned Kotlin/Native.
@@ -972,7 +1049,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `a16db5c5` is unsigned, like `074283b0`, `39f8e07c`, `212eac0a`, `c6263b2b` and `81e7457e`, and so is the commit
     that records it in this map: the signer of the user was not available. Signing them rewrites `kmp`, which is the
     user's call.
-- Linux exec hosts were validated in CI and Docker only. Windows has no Kotlin/Native exec host.
+- Linux x86_64 validation used an emulated `linux/amd64` container on an arm64 Docker engine; no native Linux x86_64
+  host was available. Windows has no Kotlin/Native exec host.
 - No example compiles Kotlin/Native with a compiler plugin through the Build Tools API.
 - On Bazel 7 and 8, the launcher and KSP tool jars of native targets build in a second exec configuration.
 - `bazel run //:buildifier.check` already exited 1 at `074283b0`, with 22 warnings in 16 files, none in the files of the
@@ -1013,20 +1091,23 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - It ran on a macOS arm64 host with Bazel 9.3.2 and, through `//examples:kmp` and `//examples:kmp_app`, Bazel 8; not
     on Linux, Windows or Bazel 7.
 - Static caches (`73246a89`):
-  - It ran on a macOS arm64 host only, whose distribution has a system cache for `macos_arm64`, `ios_arm64` and
-    `ios_simulator_arm64` and none for the Linux targets. Whether the distribution of a Linux host has one is not
-    known: the integration tests accept both. The setting was on with Bazel 9.3.2 only.
-  - No caches for `-opt` links by default: since `f5cb634a` behind `experimental_native_optimized_static_caches`. An
-    option in `link_opts` that changes the code konanc generates does not reach the caches, and is not checked
-    against them.
+  - The macOS arm64 distribution has system caches for `macos_arm64`, `ios_arm64` and `ios_simulator_arm64`. In the
+    emulated Linux x86_64 distribution, `linux_x64-gSTATIC-system` is present and `linux_arm64-gSTATIC-system` is not;
+    cached links and their binaries passed, and the arm64 cross-target ELF test passed. Native Linux hardware was not
+    available. The setting was tested with Bazel 9.3.2.
+  - `-opt` links read no caches by default; `f5cb634a` adds them behind `experimental_native_optimized_static_caches`.
+    A cache-flavor option in `link_opts` fails at analysis when the link reads caches, as of `81ddf342`. The tag
+    `kt_native_static_cache_incompatible` opts one link out. The check follows the pinned compiler's option list:
+    options outside it are not checked, and an option at its default value is still rejected because analysis does not
+    know konanc's defaults. Recheck the list on a Kotlin/Native upgrade.
   - The outputs grow (`docs/kmp.md` has the sizes of `examples/native`).
   - With header klibs off, the caches above an edited library all compile again. With them on, they also do when the
     ABI tree of its cache changes: a body that starts to use a declaration of another file of a dependency.
   - The rewrite of the archive member modes has a unit test only: no executor showed another mode than 644.
     `ZERO_AR_DATE` is not set for the cache actions, as `repro_check.sh` found no difference.
   - `KonanLauncherTest.kt` has a ktlint finding on line 302 since `b5406adc`; no ktlint test covers the test sources.
-  - A Docker run on a Linux x86_64 host found a system cache for `linux_x64` and none for `linux_arm64`. It was not
-    delivered and is not verified: `docs/kmp.md` still says that the distribution of a Linux host was not tried.
+  - The distribution contains `linux_x64-optSTATIC-system` but no optimized cache for `linux_arm64`; the optimized
+    cached links and binaries passed in the emulated Linux x86_64 matrix. Native x86_64 hardware was not available.
 - Test bundles with static caches (`a3065249`):
   - The `linkerOpts` of the klibs do not reach the link of a test bundle, with or without caches: a system library
     that a test does use, e.g. `libresolv`, stays a dep or a `linkopts` of the `ios_unit_test`.
@@ -1053,8 +1134,14 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - The guard was verified with the pinned compiler only, `2.5.20-dev-5696` and then `2.5.20-dev-7220`
     (`native_duplicate_declarations_test`), not with another supported release.
   - The integration test and manual cache checks ran on macOS arm64 only, not a Linux host.
-  - The setting promotes the `IR_LINKER_WARNING` category, so another warning in that category can also fail a link;
-    error-by-default may expose existing overlapping Maven klibs, which should be fixed in the install.
+  - In `2.5.20-dev-7220`, `IR_LINKER_WARNING` has one reporter and one message, duplicate declarations; it cannot fail an
+    unrelated warning with this compiler. Recheck the category on a Kotlin/Native upgrade.
+- Partial linkage (`514f836a`):
+  - The default error was verified with the pinned compiler and a real macOS arm64 integration test. The Linux example
+    matrix also passed in emulated `linux/amd64`, but native x86_64 hardware and other Kotlin/Native releases were not
+    tried.
+  - The launcher hint also names unmet `depends` from readable action klib manifests, but it does not enforce those
+    names: a replacement library can provide the same signature. The hint is only added after a partial-linkage report.
 - Static caches of a link that tolerates duplicates (`50d37764`):
   - A tolerant link reads no cache, also not those compiled against the klibs it resolves to. konanc checks the
     dependencies of the caches it builds itself (`CachedLibraries`, `CacheBuilder`, read, not run), not of those
@@ -1098,7 +1185,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - It ran on a macOS arm64 host only, with Bazel 9.3.2 for the setting (`//examples:native` passes on Bazel 7, 8 and
     9 with it off). The distribution has `-optSTATIC-system` for `macos_arm64`, `ios_arm64` and
     `ios_simulator_arm64`, with the entries of their `-gSTATIC-system` (181, 183, 183); only `macos_arm64` links ran
-    with the real compiler. A Linux host was not tried.
+    with the real compiler. The emulated Linux x86_64 distribution has `linux_x64-optSTATIC-system` but no optimized
+    system cache for `linux_arm64`; optimized cached links passed in the matrix. Native Linux x86_64 hardware was not
+    available.
   - In the experiment (`../kn-library-versions-experiment`), `//app:native_bar_opt` and `//app:native_bar_foo2_opt`
     (Maven klibs, `bar` compiled against `foo` 1.0.0) print the same with no setting, with static caches and with
     both settings; with both, the link takes 1.9 s instead of 7.0 s after two cache actions of 1.4 to 1.9 s, and the
@@ -1111,8 +1200,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - `native_compilation_modes_test` takes about 13 minutes with the added mode (about 6 before).
   - The commit is unsigned and has no co-author trailer, like `c8e8cb6e`.
 - Persistent workers (`382034d7`):
-  - It ran on a macOS arm64 host only, with Bazel 9.3.2 for the setting (`//examples:native` passes on Bazel 7, 8 and
-    9 with it off). No Linux host, no remote execution, no dynamic execution.
+  - The native measurements ran on a macOS arm64 host only. The Linux x86_64 test matrix passed under amd64 emulation
+    on an arm64 Docker engine with Bazel 9.3.2; it started 34 workers. No native Linux host, remote execution or
+    dynamic execution was tested.
   - Without `--worker_sandboxing` a worker can read files that are no inputs of its action, as every Bazel worker.
     The unsandboxed builds of the measurement had the same outputs; nothing enforces it.
   - No test looks into the state the compiler keeps between two requests. The evidence is the byte comparison of
@@ -1133,7 +1223,7 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 
 - `bazel test //src/... //docs/...` runs the analysis and unit tests, `KonanLauncherTest`, `MultiplatformTestSuiteTest`, the
   upgrade tests, `compile_avoidance_test`, `native_compilation_modes_test`, `native_duplicate_declarations_test`,
-  `native_xctest_test` and `android_local_test_coverage_test` (pass
+  `native_partial_linkage_test`, `native_xctest_test` and `android_local_test_coverage_test` (pass
   `--test_env=RULES_KOTLIN_REPOSITORY_CACHE=$(bazel info repository_cache)` when nested Bazel downloads hit Maven Central
   rate limits).
 - `bazel run //docs:write_docs` runs after any rule or attr doc change.
@@ -1143,8 +1233,9 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   `@@platforms//host:constraints.bzl`.
   Inside an example, `bazel test //...` runs with the network off and path mapping on.
 - Manual checks: `examples/native/repro_check.sh` (byte-identical outputs across checkout paths, by default, with
-  static caches on, with those of optimized code on as well, and with persistent workers; about 8 minutes) and
-  `examples/native/e2e_linux_docker.sh`.
+  static caches on, with those of optimized code on as well, and with persistent workers; about 8 minutes),
+  `examples/native/e2e_linux_docker.sh`, and `examples/native/e2e_linux_docker_matrix.sh` (the tests of the example
+  in a `linux/amd64` container, in the same four modes).
 - After a change of `kmp_maven` or of the installs of `examples/kmp` and `examples/kmp_app`: in each example,
   `bazel mod deps --lockfile_mode=update`, then `bazel --output_base=<scratch> mod deps --lockfile_mode=error` with
   an empty `XDG_CACHE_HOME`, which must pass without creating `rules_kotlin/bazel-kmp-resolver` there.
