@@ -5,7 +5,7 @@ libraries below a linking rule: an analysis test reads the provider of the aspec
 actions of an aspect, whose arguments //src/test/integration:native_compilation_modes_test checks.
 """
 
-load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load(
     "//kotlin:native.bzl",
@@ -19,6 +19,9 @@ load(
 
 # buildifier: disable=bzl-visibility
 load("//kotlin/internal/native:cache.bzl", "kt_native_cache_aspect")
+
+# buildifier: disable=bzl-visibility
+load("//kotlin/internal/native:klib.bzl", "cache_flavor_options")
 
 # buildifier: disable=bzl-visibility
 load("//kotlin/internal/native:providers.bzl", "KtNativeCacheInfo")
@@ -55,6 +58,52 @@ _DUPLICATED_UNIQUE_NAME_STRATEGY = "-Xklib-duplicated-unique-name-strategy="
 
 # The flag with which the linker of a test bundle drops the code nothing refers to.
 _DEAD_STRIP = "-Wl,-dead_strip"
+
+def _cache_flavor_options_test_impl(ctx):
+    env = unittest.begin(ctx)
+    binary_options = [
+        "gc",
+        "gcSchedulerType",
+        "sanitizer",
+        "stackProtector",
+        "runtimeAssertionsMode",
+        "genericSafeCasts",
+        "latin1Strings",
+        "cCallMode",
+        "macabi",
+        "swiftExport",
+        "disableMmap",
+        "pagedAllocator",
+        "fixedBlockPageSize",
+        "gcMarkSingleThreaded",
+        "concurrentWeakSweep",
+        "checkStateAtExternalCalls",
+        "stripDebugInfoFromNativeLibs",
+        "minidumpLocation",
+    ]
+    options = ["-Xbinary=%s=value" % name for name in binary_options] + [
+        "-Xgc=cms",
+        "-Xallocator=mimalloc",
+        "-Xruntime-logs=gc=info",
+        "-Xir-property-lazy-initialization=disable",
+        "-ea",
+        "-enable-assertions",
+        "-Xcheck-state-at-external-calls",
+    ]
+    asserts.equals(
+        env,
+        options,
+        cache_flavor_options(options + [
+            "-opt",
+            "-g",
+            "-Xbinary=unrelated=value",
+            _RELEASE_BINARY_CACHE,
+        ]),
+    )
+
+    return unittest.end(env)
+
+cache_flavor_options_test = unittest.make(_cache_flavor_options_test_impl)
 
 def _basenames(paths):
     return sorted([path.rpartition("/")[2] for path in paths])
@@ -107,6 +156,24 @@ def _uncached_link_test_impl(ctx):
         [],
         [f.path for f in link.inputs.to_list() if ".kncache" in f.path or "/klib/cache/" in f.path],
     )
+    asserts.equals(env, ctx.attr.klibs, _basenames(libraries(tool)))
+
+    return analysistest.end(env)
+
+def _cache_flavor_failure_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.expect_failure(env, ctx.attr.message)
+
+    return analysistest.end(env)
+
+def _uncached_cache_flavor_link_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    link = single_action(env, "KotlinNativeLink")
+    tool = tool_arguments(link.argv)
+
+    asserts.equals(env, [], prefixed(tool, _CACHE_DIRECTORY))
+    asserts.false(env, _RELEASE_BINARY_CACHE in tool, str(tool))
+    asserts.true(env, ctx.attr.option in tool, str(tool))
     asserts.equals(env, ctx.attr.klibs, _basenames(libraries(tool)))
 
     return analysistest.end(env)
@@ -212,6 +279,28 @@ _INFO_ATTRS = {
     "optimized_cached": attr.bool(doc = "whether the target has a cache of optimized code"),
     "optimized_caches": attr.string_list(doc = "the basenames of the caches of optimized code of the target and of the libraries below it, sorted"),
 }
+
+_CACHE_FLAVOR_LINK_ATTRS = dict(_LINK_ATTRS, **{
+    "message": attr.string(doc = "the expected cache-flavor analysis error"),
+    "option": attr.string(doc = "the cache-flavor option passed to the link"),
+})
+
+cache_flavor_failure_test = analysistest.make(
+    _cache_flavor_failure_test_impl,
+    attrs = _CACHE_FLAVOR_LINK_ATTRS,
+    config_settings = _LINUX_ARM64,
+    expect_failure = True,
+)
+cache_flavor_opt_out_test = analysistest.make(
+    _uncached_cache_flavor_link_test_impl,
+    attrs = _CACHE_FLAVOR_LINK_ATTRS,
+    config_settings = _LINUX_ARM64,
+)
+cache_flavor_caches_off_test = analysistest.make(
+    _uncached_cache_flavor_link_test_impl,
+    attrs = _CACHE_FLAVOR_LINK_ATTRS,
+    config_settings = for_target("linux_arm64"),
+)
 
 cached_link_linux_arm64_test = analysistest.make(
     _cached_link_test_impl,
@@ -556,6 +645,20 @@ def native_cache_test_suite(name):
         tags = ["manual"],
         deps = [":cache_imported"],
     )
+    kt_native_binary(
+        name = "cache_hello_gc_cms",
+        srcs = ["testdata/main.kt"],
+        link_opts = ["-Xbinary=gc=cms"],
+        tags = ["manual"],
+        deps = [":cache_mid"],
+    )
+    kt_native_binary(
+        name = "cache_hello_gc_cms_opt_out",
+        srcs = ["testdata/main.kt"],
+        link_opts = ["-Xbinary=gc=cms"],
+        tags = ["kt_native_static_cache_incompatible", "manual"],
+        deps = [":cache_mid"],
+    )
 
     mid_caches = ["cache_base.kncache", "cache_mid.kncache"]
     mid_optimized_caches = ["cache_base.kncache_opt", "cache_mid.kncache_opt"]
@@ -592,6 +695,36 @@ def native_cache_test_suite(name):
         caches = mid_caches,
         klibs = mid_klibs,
         konan_target = "ios_simulator_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+
+    cache_flavor_failure_test(
+        name = "cache_flavor_option_fails_test",
+        target_under_test = ":cache_hello_gc_cms",
+        message = "cache-flavor option(s) -Xbinary=gc=cms change the code generated by this link, which reads static " +
+                  "caches built with different options. Remove the option(s), add the tag " +
+                  "kt_native_static_cache_incompatible to this linking rule to compile its klibs without caches, " +
+                  "or disable --@rules_kotlin//kotlin/settings:experimental_native_static_caches=false for the build.",
+        option = "-Xbinary=gc=cms",
+        konan_target = "linux_arm64",
+        klibs = mid_klibs,
+        caches = mid_caches,
+        target_compatible_with = not_on_windows(),
+    )
+    cache_flavor_opt_out_test(
+        name = "cache_flavor_tag_opt_out_test",
+        target_under_test = ":cache_hello_gc_cms_opt_out",
+        option = "-Xbinary=gc=cms",
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+    cache_flavor_caches_off_test(
+        name = "cache_flavor_caches_off_test",
+        target_under_test = ":cache_hello_gc_cms",
+        option = "-Xbinary=gc=cms",
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
         target_compatible_with = not_on_windows(),
     )
 
@@ -908,9 +1041,15 @@ def native_cache_test_suite(name):
         target_under_test = ":cache_imported",
     )
 
+    unittest.suite(name + "_cache_flavor_options", cache_flavor_options_test)
+
     native.test_suite(
         name = name,
         tests = [
+            ":cache_flavor_caches_off_test",
+            ":" + name + "_cache_flavor_options",
+            ":cache_flavor_option_fails_test",
+            ":cache_flavor_tag_opt_out_test",
             ":cache_allow_all_names_link_test",
             ":cache_allow_first_names_link_test",
             ":cache_allow_first_names_opts_link_test",

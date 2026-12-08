@@ -476,13 +476,17 @@ of the linking rule itself.
   klib: its output is the one of a build without caches. The cache of a library whose `opts` accept
   two klibs of one name below it fails on them, as a cache is compiled without those options; it
   compiles only for a link that reads caches, and that link fails on the two klibs itself.
-- **Options.** A cache is compiled with the options of the rules alone. An option in the
-  `link_opts` of a binary, a test or a framework that changes the code konanc generates applies to
-  the code the link compiles, not to the code of the caches.
-- **Opting out.** The tag `kt_native_static_cache_incompatible` turns the cache off for one
-  library. konanc builds the cache of a library on the caches of the libraries it depends on, so
-  the libraries that depend on a tagged one have no cache either: the link compiles them, and
-  reads the caches of the libraries below.
+- **Options.** A cache is compiled with the options of the rules alone. With static caches on, a
+  cache-flavor option in a link's `link_opts` fails at analysis: the link would generate code with
+  options different from those used to build the caches. This includes an option set to konanc's
+  default value, since analysis does not know the compiler defaults. Remove the option, or use the
+  tag below to compile this link without caches. `-opt` and `-g` keep their handling, and with
+  static caches off these options are unchanged.
+- **Opting out.** The tag `kt_native_static_cache_incompatible` on a linking rule turns caches off
+  for that link, so it compiles every klib itself. On a `kt_native_library` or `kt_klib_import`,
+  the tag still turns the cache off for that library. konanc builds a library's cache on the caches
+  of the libraries it depends on, so the libraries that depend on a tagged one have no cache
+  either: the link compiles them, and reads the caches of the libraries below.
 - **Test bundles.** A `kt_native_xctest_library` whose link reads caches adds `-Wl,-dead_strip` to
   the link of its test bundle, through its `CcInfo`. The cache of a platform library of the
   distribution is one object file: one declaration of `platform.posix` that a test or a library
@@ -1617,7 +1621,7 @@ in `.bazelrc` as `--@rules_kotlin//kotlin/settings:<name>=<value>`:
 |---------------------------------------|---------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `experimental_native_build_tools_api` | `true`  | klib compilations run through the Kotlin Build Tools API; `false` runs the konanc command line. See [The Kotlin/Native Build Tools API](#the-kotlinnative-build-tools-api).                                           |
 | `experimental_native_header_klibs`    | `false` | Each `kt_native_library` also writes a header klib, which the compilations of its dependents read instead of its klib. See [Kotlin/Native](../CompileAvoidance.md#kotlinnative) in the compilation avoidance docs.   |
-| `experimental_native_static_caches`   | `false` | The libraries below a Kotlin/Native link compile into static caches, which the link reads instead of compiling their klibs again. See [Static caches](#static-caches).                                               |
+| `experimental_native_static_caches`   | `false` | The libraries below a Kotlin/Native link compile into static caches, which the link reads instead of compiling their klibs again. A link-level cache-flavor option fails at analysis; tag a linking rule to opt that link out. See [Static caches](#static-caches). |
 | `experimental_native_optimized_static_caches` | `false` | With `experimental_native_static_caches`, the libraries below a link with `-opt` also compile into static caches of optimized code, which that link reads; it then does not optimize across them. See [Optimized static caches](#optimized-static-caches). |
 | `experimental_native_persistent_workers` | `false` | The klib compilations and the static cache actions run in persistent workers, which keep the compiler loaded from one action to the next; links stay processes. See [Persistent workers](#persistent-workers). |
 | `experimental_native_duplicate_declarations` | `error` | Kotlin/Native links fail when konanc reports duplicate top-level declarations; set `warning` to keep the warning. See [Duplicate declarations](#duplicate-declarations). |
@@ -1629,8 +1633,9 @@ matches the JVM and Android rules on an Android platform and below an Android lo
 
 The tag `kt_native_header_klib_incompatible` on a `kt_native_library` turns the header klib off for
 that library: its dependents compile against its klib. The tag `kt_native_static_cache_incompatible`
-on a `kt_native_library` or a `kt_klib_import` turns the static cache off for that library and for
-the libraries that depend on it: see [Static caches](#static-caches).
+on a linking rule turns caches off for that link; on a `kt_native_library` or a `kt_klib_import`, it
+turns the cache off for that library and for the libraries that depend on it: see
+[Static caches](#static-caches).
 
 ## Limitations
 

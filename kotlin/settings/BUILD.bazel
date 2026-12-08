@@ -101,8 +101,9 @@ bool_flag(
 # -opt in its link_opts (see experimental_native_optimized_static_caches) that fails on duplicate
 # declarations (see experimental_native_duplicate_declarations) and on two klibs of one unique_name,
 # as by default: a link whose link_opts accept them with -Xklib-duplicated-unique-name-strategy
-# reads no cache. The tag kt_native_static_cache_incompatible turns it off for one library, and so
-# for the libraries that depend on it.
+# reads no cache. With static caches on, a cache-flavor option in a link's link_opts fails at
+# analysis; put the tag kt_native_static_cache_incompatible on that link to compile its klibs
+# without caches. On a library, the tag still turns its cache off, and so for its dependents.
 bool_flag(
     name = "experimental_native_static_caches",
     build_setting_default = False,

@@ -44,6 +44,37 @@ _PARTIAL_LINKAGE_DIAGNOSTICS = [
     "MINOR_PARTIAL_LINKAGE_ISSUE",
     "MAJOR_PARTIAL_LINKAGE_ISSUE",
 ]
+_CACHE_FLAVOR_BINARY_OPTIONS = {
+    "gc": True,
+    "gcSchedulerType": True,
+    "sanitizer": True,
+    "stackProtector": True,
+    "runtimeAssertionsMode": True,
+    "genericSafeCasts": True,
+    "latin1Strings": True,
+    "cCallMode": True,
+    "macabi": True,
+    "swiftExport": True,
+    "disableMmap": True,
+    "pagedAllocator": True,
+    "fixedBlockPageSize": True,
+    "gcMarkSingleThreaded": True,
+    "concurrentWeakSweep": True,
+    "checkStateAtExternalCalls": True,
+    "stripDebugInfoFromNativeLibs": True,
+    "minidumpLocation": True,
+}
+_CACHE_FLAVOR_OPTIONS = [
+    "-Xgc=",
+    "-Xallocator=",
+    "-Xruntime-logs=",
+    "-Xir-property-lazy-initialization=",
+]
+_CACHE_FLAVOR_FLAGS = [
+    "-ea",
+    "-enable-assertions",
+    "-Xcheck-state-at-external-calls",
+]
 _DUPLICATED_UNIQUE_NAME_STRATEGY = "-Xklib-duplicated-unique-name-strategy="
 _OPTIMIZE = "-opt"
 
@@ -168,6 +199,29 @@ def partial_linkage_level(tc, opts):
             if any([diagnostic in _PARTIAL_LINKAGE_DIAGNOSTICS for diagnostic in diagnostics]):
                 return None
     return tc.partial_linkage
+
+def cache_flavor_options(opts):
+    """The options in `opts` that konanc uses to choose the flavor of static caches.
+
+    The list follows `setupCommonOptionsForCaches` of the Kotlin/Native compiler.
+
+    Args:
+      opts: konanc options of a link.
+
+    Returns:
+      The cache-flavor options, in their original order.
+    """
+    matches = []
+    for opt in opts:
+        if opt in _CACHE_FLAVOR_FLAGS:
+            matches.append(opt)
+            continue
+        if any([opt.startswith(prefix) for prefix in _CACHE_FLAVOR_OPTIONS]):
+            matches.append(opt)
+            continue
+        if any([opt.startswith("-Xbinary=%s=" % name) for name in _CACHE_FLAVOR_BINARY_OPTIONS]):
+            matches.append(opt)
+    return matches
 
 def accepts_duplicate_unique_names(opts):
     """Whether konanc accepts two klibs of one unique_name among its libraries with `opts`.
