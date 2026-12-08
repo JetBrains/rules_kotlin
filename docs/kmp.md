@@ -603,6 +603,12 @@ library that provides the declaration to the link. For Maven libraries, make it 
 [conflicting libraries](kmp_dependencies.md#conflicting-libraries)). Lowering the level does not
 provide the missing declaration: calling it at runtime can still throw `IrLinkageError`.
 
+The hint also names klibs whose manifest `depends` lists a library not linked in the action. This is
+not a hard dependency check: konanc resolves declarations by signature, so a link can be valid even
+when a dependency name is absent, if another linked library provides the same declaration—for
+example, when `excluded_artifacts` or `substitutions` replaces the named library. The hint adds no
+failure of its own.
+
 ### Duplicate declarations
 
 Two klibs can declare the same top-level signature. Kotlin/Native reports this as

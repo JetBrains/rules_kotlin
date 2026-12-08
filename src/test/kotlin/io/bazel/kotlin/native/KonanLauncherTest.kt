@@ -39,6 +39,8 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Runs [KonanLauncher] in a fake execroot with a fake compiler jar (fake/MainKt.java), which
@@ -357,6 +359,87 @@ class KonanLauncherTest {
       .isGreaterThan(result.stderr.indexOf(diagnostic))
     assertThat(result.stderr.lineSequence().count { it == KonanLauncher.PARTIAL_LINKAGE_HINT })
       .isEqualTo(1)
+  }
+
+  @Test
+  fun namesUnmetDependenciesOfZippedAndUnpackedKlibs() {
+    writeDistributionKlibs()
+    writeKlib(
+      path = "linked/bar.klib",
+      uniqueName = "bar",
+      depends = listOf("foo", "missing.zipped", "stdlib", "platform.posix"),
+      zipped = true,
+    )
+    writeKlib(
+      path = "linked/foo.klib",
+      uniqueName = "foo",
+      depends = listOf("stdlib"),
+      zipped = false,
+    )
+    writeKlib(
+      path = "linked/source",
+      uniqueName = "source",
+      depends = listOf("missing.unpacked", "stdlib", "platform.posix"),
+      zipped = false,
+    )
+    val diagnostic = "e: Function 'x' can not be called: No function found for symbol 'foo/x'"
+
+    val result =
+      launch(
+        "-l",
+        "linked/bar.klib",
+        "-l",
+        "linked/foo.klib",
+        "-Xinclude",
+        "linked/source",
+        "-Xfake-diagnostic=$diagnostic",
+        "-fail",
+      )
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_COMPILATION_ERROR)
+    val hint =
+      result.stderr
+        .lineSequence()
+        .single { line ->
+          line.startsWith(KonanLauncher.UNMET_KLIB_DEPENDENCIES_HINT_PREFIX)
+        }
+    assertThat(hint).contains("bar depends on missing.zipped")
+    assertThat(hint).contains("source depends on missing.unpacked")
+    assertThat(hint).doesNotContain("bar depends on foo")
+    assertThat(hint).doesNotContain("stdlib")
+    assertThat(hint).doesNotContain("platform.posix")
+    assertThat(hint).contains("equivalent library has been substituted")
+  }
+
+  @Test
+  fun doesNotReadKlibManifestsWithoutAPartialLinkageReport() {
+    Files.write(execroot.resolve("not-a-klib"), "not a zip".toByteArray(UTF_8))
+
+    val result = launch("-l", "not-a-klib", "-Xfake-diagnostic=w: unused declaration")
+
+    assertThat(result.exitCode).isEqualTo(KonanLauncher.EXIT_OK)
+    assertThat(result.stderr).doesNotContain(KonanLauncher.UNMET_KLIB_DEPENDENCIES_HINT_PREFIX)
+  }
+
+  @Test
+  fun keepsUnmetKlibDependenciesLocalToEachWorkerRequest() {
+    writeKlib(
+      path = "linked/bar.klib",
+      uniqueName = "bar",
+      depends = listOf("missing.worker"),
+      zipped = true,
+    )
+    val diagnostic = "w: Function 'x' can not be called: No function found for symbol 'foo/x'"
+
+    val (partialLinkage, unrelated) =
+      serve(
+        request(konancArgs("-l", "linked/bar.klib", "-Xfake-diagnostic=$diagnostic")),
+        request(konancArgs("-Xfake-diagnostic=w: unused declaration")),
+      )
+
+    assertThat(partialLinkage.output).contains("bar depends on missing.worker")
+    assertThat(unrelated.output).doesNotContain(KonanLauncher.PARTIAL_LINKAGE_HINT)
+    assertThat(unrelated.output).doesNotContain(KonanLauncher.UNMET_KLIB_DEPENDENCIES_HINT_PREFIX)
   }
 
   @Test
@@ -1096,6 +1179,39 @@ class KonanLauncherTest {
       cache.resolve("metadata.properties"),
       "host=linux_x64\ntarget=macos_arm64\n".toByteArray(UTF_8),
     )
+  }
+
+  private fun writeDistributionKlibs() {
+    writeKlib("dist/klib/common/stdlib", "stdlib", emptyList(), zipped = false)
+    writeKlib(
+      "dist/klib/platform/linux_x64/platform.posix",
+      "platform.posix",
+      emptyList(),
+      zipped = false,
+    )
+  }
+
+  private fun writeKlib(
+    path: String,
+    uniqueName: String,
+    depends: List<String>,
+    zipped: Boolean,
+  ): Path {
+    val klib = execroot.resolve(path)
+    val manifest =
+      "unique_name=$uniqueName\ndepends=${depends.joinToString(" ")}\n".toByteArray(UTF_8)
+    if (zipped) {
+      Files.createDirectories(klib.parent)
+      ZipOutputStream(Files.newOutputStream(klib)).use { zip ->
+        zip.putNextEntry(ZipEntry("default/manifest"))
+        zip.write(manifest)
+        zip.closeEntry()
+      }
+    } else {
+      Files.createDirectories(klib.resolve("default"))
+      Files.write(klib.resolve("default/manifest"), manifest)
+    }
+    return klib
   }
 
   /**

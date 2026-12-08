@@ -180,7 +180,7 @@ class NativePartialLinkageTest : BazelIntegrationTestBase() {
     fun assertPartialLinkageFailure(
       context: String,
       result: Result<ProcessResult>,
-    ) {
+    ): String {
       assertTrue("$context should fail", result.isFailure)
       val log = result.exceptionOrNull()?.message.orEmpty()
       assertTrue(
@@ -188,6 +188,7 @@ class NativePartialLinkageTest : BazelIntegrationTestBase() {
         "No function found for symbol 'foo/x" in log,
       )
       assertTrue("$context appends the partial linkage hint: $log", PARTIAL_LINKAGE_HINT in log)
+      return log
     }
 
     val cachesSetting = "--@rules_kotlin//kotlin/settings:experimental_native_static_caches=true"
@@ -248,15 +249,29 @@ class NativePartialLinkageTest : BazelIntegrationTestBase() {
       PARTIAL_LINKAGE_HINT in overrideWarning,
     )
 
-    assertPartialLinkageFailure(
-      "missing dependency",
-      bazel(
-        workspace,
-        "consumer-output",
-        "build",
-        *baseFlags.toTypedArray(),
-        "//:missing_dependency",
-      ),
+    val missingDependencyLog =
+      assertPartialLinkageFailure(
+        "missing dependency",
+        bazel(
+          workspace,
+          "consumer-output",
+          "build",
+          *baseFlags.toTypedArray(),
+          "//:missing_dependency",
+        ),
+      )
+    val missingDependencyHint =
+      missingDependencyLog.lineSequence().single {
+        it.startsWith("konan_launcher: Unmet klib dependencies:")
+      }
+    assertTrue(
+      "missing dependency hint names bar and foo: $missingDependencyHint",
+      "bar depends on foo" in missingDependencyHint,
+    )
+    assertTrue("stdlib is exempt: $missingDependencyHint", "stdlib" !in missingDependencyHint)
+    assertTrue(
+      "platform libraries are exempt: $missingDependencyHint",
+      "platform." !in missingDependencyHint,
     )
     assertTrue("source klib remains present", Files.exists(workspace.resolve("bar.klib")))
   }

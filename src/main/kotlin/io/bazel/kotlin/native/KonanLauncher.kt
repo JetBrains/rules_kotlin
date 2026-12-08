@@ -35,6 +35,8 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.Properties
+import java.util.zip.ZipFile
 import kotlin.system.exitProcess
 
 /**
@@ -148,6 +150,9 @@ object KonanLauncher {
       "-Xpartial-linkage-loglevel=warning in the target's link_opts. For Maven deps, include the " +
       "library in the same kmp_maven.install graph or substitute a compatible library. See " +
       "Partial linkage in docs/kmp.md."
+
+  const val UNMET_KLIB_DEPENDENCIES_HINT_PREFIX =
+    "konan_launcher: Unmet klib dependencies: "
 
   // The exceptions the tools throw for errors in their input, which they have reported already.
   private val COMPILATION_ERRORS =
@@ -313,8 +318,14 @@ object KonanLauncher {
       if (output == null) {
         val caches =
           invocation.cacheOutput?.let { Files.createDirectories(root.resolve(it).normalize()) }
+        val partialLinkageHint =
+          if (invocation.tool == KONANC && invocation.cacheOutput == null) {
+            { partialLinkageDependenciesHint(toolArgs, root, konanHome) }
+          } else {
+            null
+          }
         val exitCode =
-          withRelativeErr(root, err) {
+          withRelativeErr(root, err, partialLinkageHint) {
             runTool(
               invocation.tool,
               toolArgs,
@@ -416,6 +427,151 @@ object KonanLauncher {
 
   fun reportsPartialLinkage(line: String): Boolean = PARTIAL_LINKAGE.containsMatchIn(line)
 
+  private data class KlibManifest(
+    val path: Path,
+    val uniqueName: String,
+    val depends: List<String>,
+  )
+
+  private fun partialLinkageDependenciesHint(
+    args: List<String>,
+    root: Path,
+    konanHome: Path,
+  ): String? {
+    return try {
+      val manifests =
+        linkedKlibPaths(args).mapNotNull { path ->
+          readKlibManifest(root.resolve(path).normalize())
+        }
+      if (manifests.isEmpty()) {
+        return null
+      }
+
+      val distributionLibraries = distributionKlibUniqueNames(konanHome)
+      val linkedLibraries = manifests.map { it.uniqueName }.toSet()
+      val unmet =
+        manifests
+          .filterNot { isDistributionKlib(it.path, konanHome) }
+          .flatMap { manifest ->
+            manifest.depends
+              .filterNot { it in linkedLibraries || it in distributionLibraries }
+              .map { dependency ->
+                "${manifest.uniqueName} depends on $dependency"
+              }
+          }.distinct()
+      val unmetDependencies = unmet.joinToString(separator = "; ")
+      if (unmet.isEmpty()) {
+        null
+      } else {
+        "$UNMET_KLIB_DEPENDENCIES_HINT_PREFIX$unmetDependencies. Add the named libraries to " +
+          "the link's deps, unless an equivalent library has been substituted."
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun linkedKlibPaths(args: List<String>): List<String> {
+    val libraries = mutableListOf<String>()
+    var index = 0
+    while (index < args.size) {
+      when {
+        args[index] == "-l" || args[index] == "-Xinclude" -> {
+          if (index + 1 < args.size) {
+            libraries += args[index + 1]
+            index += 2
+          } else {
+            index++
+          }
+        }
+
+        args[index].startsWith("-Xinclude=") -> {
+          libraries += args[index].substringAfter('=')
+          index++
+        }
+
+        else -> {
+          index++
+        }
+      }
+    }
+    return libraries
+  }
+
+  private fun readKlibManifest(path: Path): KlibManifest? {
+    return try {
+      val properties = Properties()
+      if (Files.isDirectory(path)) {
+        val manifest = path.resolve("default/manifest")
+        if (!Files.isRegularFile(manifest)) {
+          return null
+        }
+        Files.newInputStream(manifest).use { properties.load(it) }
+      } else {
+        ZipFile(path.toFile()).use { archive ->
+          val entry = archive.getEntry("default/manifest") ?: return null
+          archive.getInputStream(entry).use { properties.load(it) }
+        }
+      }
+      val uniqueName =
+        properties
+          .getProperty("unique_name")
+          ?.takeIf(String::isNotBlank)
+          ?: return null
+      val depends =
+        properties
+          .getProperty("depends")
+          .orEmpty()
+          .split(Regex("[,\\s]+"))
+          .map { it.trim() }
+          .filter { it.isNotEmpty() }
+      KlibManifest(path, uniqueName, depends)
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun distributionKlibUniqueNames(konanHome: Path): Set<String> {
+    val libraries = mutableSetOf<String>()
+    val stdlib = readKlibManifest(konanHome.resolve("klib/common/stdlib"))
+    stdlib?.let { libraries += it.uniqueName }
+
+    val platforms = konanHome.resolve("klib/platform")
+    if (Files.isDirectory(platforms)) {
+      try {
+        Files.walk(platforms).use { paths ->
+          paths
+            .filter(::isKlibArchiveOrManifest)
+            .forEach { path ->
+              val klib = if (path.fileName.toString() == "manifest") path.parent.parent else path
+              readKlibManifest(klib)?.let { libraries += it.uniqueName }
+            }
+        }
+      } catch (_: Exception) {
+        // Distribution libraries are exemptions, so an unavailable manifest adds no failure of its own.
+      }
+    }
+    return libraries
+  }
+
+  private fun isKlibArchiveOrManifest(path: Path): Boolean {
+    if (!Files.isRegularFile(path)) {
+      return false
+    }
+    val fileName = path.fileName.toString()
+    return fileName.endsWith(".klib") ||
+      (fileName == "manifest" && path.parent.fileName.toString() == "default")
+  }
+
+  private fun isDistributionKlib(
+    path: Path,
+    konanHome: Path,
+  ): Boolean {
+    val stdlib = konanHome.resolve("klib/common/stdlib").normalize()
+    val platforms = konanHome.resolve("klib/platform").normalize()
+    return path.startsWith(stdlib) || path.startsWith(platforms)
+  }
+
   /**
    * Runs [tool] with `System.err` and the stream it gets writing to [err], with the paths under
    * [root] relative to it, and appends the hints for what the tool reported there.
@@ -427,6 +583,7 @@ object KonanLauncher {
   private fun <T> withRelativeErr(
     root: Path,
     err: PrintStream,
+    partialLinkageDetails: (() -> String?)? = null,
     tool: (PrintStream) -> T,
   ): T {
     val original = System.err
@@ -447,6 +604,7 @@ object KonanLauncher {
         }
         if (lines.sawPartialLinkage) {
           err.println(PARTIAL_LINKAGE_HINT)
+          partialLinkageDetails?.invoke()?.let(err::println)
         }
       } finally {
         System.setErr(original)
