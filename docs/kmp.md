@@ -455,9 +455,11 @@ of the linking rule itself.
 
 - **Konan targets.** A konan target has static caches when the distribution of the exec host has
   the caches of its libraries (`klib/cache/<target>-gSTATIC-system`). The distribution of a macOS
-  arm64 host has them for `macos_arm64`, `ios_arm64` and `ios_simulator_arm64`, and not for the
-  Linux targets; that of a Linux host was not tried. For a target without them the setting changes
-  nothing: the link compiles every klib.
+  arm64 host has them for `macos_arm64`, `ios_arm64` and `ios_simulator_arm64`. In the Linux x86_64
+  distribution, `linux_x64-gSTATIC-system` is present and `linux_arm64-gSTATIC-system` is not: the
+  `hello` link reads the former, while `hello_linux_arm64` compiles every klib. This was checked by
+  `examples/native/e2e_linux_docker_matrix.sh` in a `linux/amd64` container emulated by an arm64
+  Docker engine, with Bazel 9.3.2 and Kotlin/Native 2.5.20-dev-7220.
 - **Optimized links.** The caches are debug code, like those of the distribution. A link with
   `-opt` in its `link_opts` reads no cache and compiles every klib, unless the build has the
   [caches of optimized code](#optimized-static-caches) as well.
@@ -505,6 +507,9 @@ of the linking rule itself.
 - **Time.** In the same example, in one run of each, the links of `hello`, `greeter_test` and
   `GreeterKit` took 8, 14 and 9 seconds without caches and about 3 seconds each with them, after
   3 seconds for the cache of `greeter`.
+- **Linux validation.** The Docker matrix passed all 20 compatible tests in default, static-cache,
+  optimized-cache and worker modes; nine Apple-only tests were skipped. The host `hello` binary ran
+  successfully, and the Linux arm64 cross-target ELF test passed. No failure was found.
 - **What compiles again.** The cache of a library compiles again after every edit to it, and the
   caches of its dependents when what they are built from changes: see
   [What stays cached](../CompileAvoidance.md#what-stays-cached) in the compilation avoidance docs.
@@ -541,9 +546,11 @@ the setting, and what the sections above say of a link that reads caches holds f
   for each of the two caches, and `hello_release.kexe` grew from 0.56 MB to 0.84 MB. The speed of
   the programs was not compared.
 - **Konan targets.** A konan target has them when the distribution of the exec host has the
-  caches of optimized code of its libraries. That of a macOS arm64 host has them for the targets
-  it has debug caches for; that of a Linux host was not tried. For a target without them, a link
-  with `-opt` compiles every klib.
+  caches of optimized code of its libraries. The macOS arm64 distribution has them for the targets
+  it has debug caches for. In the Linux x86_64 distribution, `linux_x64-optSTATIC-system` is
+  present and there is no optimized system cache for `linux_arm64`: `hello_release` reads the x64
+  cache, while an optimized `linux_arm64` link compiles every klib. The optimized-cache mode of the
+  Docker matrix passed all 20 compatible tests; nine Apple-only tests were skipped.
 - **Test bundles.** A `kt_native_xctest_library` that links with `-opt` then reads caches, and
   adds `-Wl,-dead_strip` to the link of its test bundle like one without `-opt`.
 
@@ -584,6 +591,11 @@ in their environment.
   most; the cache actions, which spend their time generating code, took a sixth less. The actions
   run in parallel, so the build as a whole took 163 and 149 seconds. The 215 files of the klibs,
   caches and binaries were the same in all of these builds.
+- **Linux validation.** In the emulated `linux/amd64` Docker matrix, the persistent-worker mode
+  passed all 20 compatible tests, with nine Apple-only tests skipped. It used the worker-only
+  strategies for klib compilation and static-cache actions, with worker sandboxing and path
+  mapping; Bazel started 34 worker processes. This validates execution on an emulated x86_64 Linux
+  host, not on native x86_64 hardware.
 - **After a failure.** A worker that served an action which failed for another reason than an
   error in its sources loads the compiler again for the next action.
 
@@ -664,10 +676,10 @@ itself, so the implementation it picks is the one of a build without caches. Wit
 
 The guard runs at link time, where konanc sees the full klib closure; compilation of a klib against
 two klibs with the same declaration can still be silent. It applies to the top-level signatures
-Kotlin/Native reports, not to duplicate `unique_name` values alone. Kotlin/Native 2.5.20-dev-7220,
-the pinned default, reports these duplicates; the guard was not tried with another release.
-Because the setting promotes `IR_LINKER_WARNING`, other diagnostics in that category can also make
-a link fail.
+Kotlin/Native reports, not to duplicate `unique_name` values alone. In the pinned Kotlin/Native
+2.5.20-dev-7220 compiler, `IR_LINKER_WARNING` has one reporter (`KlibDAGBuilder`) and one message:
+duplicate declarations. No unrelated warning can fail a link with this compiler. Recheck the
+category when upgrading Kotlin/Native.
 
 Two versions of one library are two klibs of one `unique_name`, and konanc fails on those with
 `The same 'unique_name=<name>' found in more than one library`, at either value of the setting: in
@@ -1631,6 +1643,7 @@ in `.bazelrc` as `--@rules_kotlin//kotlin/settings:<name>=<value>`:
 | `experimental_native_optimized_static_caches` | `false` | With `experimental_native_static_caches`, the libraries below a link with `-opt` also compile into static caches of optimized code, which that link reads; it then does not optimize across them. See [Optimized static caches](#optimized-static-caches). |
 | `experimental_native_persistent_workers` | `false` | The klib compilations and the static cache actions run in persistent workers, which keep the compiler loaded from one action to the next; links stay processes. See [Persistent workers](#persistent-workers). |
 | `experimental_native_duplicate_declarations` | `error` | Kotlin/Native links fail when konanc reports duplicate top-level declarations; set `warning` to keep the warning. See [Duplicate declarations](#duplicate-declarations). |
+| `experimental_native_partial_linkage` | `error` | Kotlin/Native links fail when a klib uses a declaration none of the linked libraries provides; set `warning` to keep linking and report it. See [Partial linkage](#partial-linkage). |
 | `kotlin_platform_type`                | `jvm`   | Not for the command line: the Kotlin/Native rules set it to `native` for themselves and their deps, and aliases select on it. See [The Kotlin platform type](kmp_dependencies.md#the-kotlin-platform-type).           |
 
 `@rules_kotlin//kotlin/settings:android` is no build setting but a condition for a `select()`: it
@@ -1686,9 +1699,10 @@ turns the cache off for that library and for the libraries that depend on it: se
   (see [Options, data and inputs](#options-data-and-inputs)), such as one library from two
   `kmp_maven.install` hubs. Nothing finds two versions of a library on the class path of a JVM or
   Android target (see [conflicting libraries](kmp_dependencies.md#conflicting-libraries)).
-- The duplicate declaration guard depends on Kotlin/Native reporting `IR_LINKER_WARNING`, as the
-  pinned 2.5.20-dev-7220 does. Promoting this warning category can also fail
-  links that produce another `IR_LINKER_WARNING` (see [Duplicate declarations](#duplicate-declarations)).
+- The duplicate declaration guard depends on Kotlin/Native reporting `IR_LINKER_WARNING`. In the
+  pinned 2.5.20-dev-7220 compiler that category has one reporter and one message, duplicate
+  declarations; recheck it on a Kotlin/Native upgrade (see
+  [Duplicate declarations](#duplicate-declarations)).
 - `bazel coverage` instruments the Kotlin code compiled for the JVM and Android, the sources of
   their fragments included; the Kotlin/Native rules do not instrument theirs. A
   `kt_android_local_test` has the coverage provider of rules_android, which does not know
@@ -1731,10 +1745,13 @@ turns the cache off for that library and for the libraries that depend on it: se
 
 Each builds and tests with `bazel build //...` and `bazel test //...` in its directory.
 
-`examples/native` also has two manual checks, which no Bazel test runs:
+`examples/native` also has three manual checks, which no Bazel test runs:
 
 - `./repro_check.sh` builds two copies of the example, in directories whose paths differ, and
   compares their klibs, executables and frameworks byte for byte: the outputs do not depend on the
   path of the checkout.
 - `./e2e_linux_docker.sh` runs the `linux_x64` `//:hello` in a container without a JRE; it needs
   Docker.
+- `./e2e_linux_docker_matrix.sh` runs every compatible test in a `linux/amd64` container, by default,
+  with static caches, with optimized caches and with persistent workers; on an arm64 Docker engine it
+  emulates x86_64 and needs Docker and network access on the first run.
