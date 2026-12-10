@@ -82,8 +82,23 @@ def _process_coverage(_ctx, jvm_ctx, **_unused_sub_ctxs):
         ),
     )
 
+def _process_exceptions(ctx, **sub_ctxs):
+    """Custom ExceptionsProcessor that takes the kmp_fragments of a library for its sources
+
+    The processor of rules_android fails a library with deps and no srcs, which would only export
+    them. A library of fragments alone compiles them against its deps. Only the JvmProcessor of
+    rules_android reads the result, and the one above replaces it.
+    """
+    if ctx.attr.kmp_fragments and ctx.attr.deps and not ctx.files.srcs and not ctx.files.idl_srcs:
+        return _ProviderInfo(
+            name = "exceptions_ctx",
+            value = struct(enable_deps_without_srcs = False),
+        )
+    return _BASE_PROCESSORS["ExceptionsProcessor"](ctx, **sub_ctxs)
+
 PROCESSORS = _processing_pipeline.replace(
     _BASE_PROCESSORS,
+    ExceptionsProcessor = _process_exceptions,
     JvmProcessor = _process_jvm,
     CoverageProcessor = _process_coverage,
 )

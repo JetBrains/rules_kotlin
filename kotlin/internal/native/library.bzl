@@ -17,8 +17,9 @@ def _kt_native_library_impl(ctx):
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
     module_name = native_module_name(ctx)
     fragments = collect_fragments(ctx, ctx.attr.kmp_fragments, tc.konan_target, ctx.files.srcs)
-    klib_deps = collect_klib_deps(tc.konan_target, ctx.attr.deps + ctx.attr.exports)
-    compile_klib_deps = collect_compile_klib_deps(tc.konan_target, ctx.attr.deps + ctx.attr.exports)
+    deps = ctx.attr.deps + ctx.attr.exports + ctx.attr.associates
+    klib_deps = collect_klib_deps(tc.konan_target, deps)
+    compile_klib_deps = collect_compile_klib_deps(tc.konan_target, deps)
 
     klib = ctx.actions.declare_file(ctx.label.name + ".klib")
 
@@ -35,6 +36,7 @@ def _kt_native_library_impl(ctx):
         module_name = module_name,
         plugins = ctx.attr.plugins,
         opts = ctx.attr.opts,
+        friends = [associate[KtKlibInfo].compile_klib for associate in ctx.attr.associates],
         fragments = fragments,
         progress_message = "Compiling Kotlin/Native klib %{label} (" + tc.konan_target + ")",
     )
@@ -44,6 +46,7 @@ def _kt_native_library_impl(ctx):
         DefaultInfo(files = depset([klib])),
         KtKlibInfo(
             compile_klib = compile_klib,
+            dep_klibs = klib_deps,
             exported_klibs = depset(
                 [export.klib for export in exports],
                 transitive = [export.exported_klibs for export in exports],
@@ -77,6 +80,13 @@ kt_native_library = rule(
     attrs = dict(TRANSITION_ATTRS, **{
         "deps": attr.label_list(
             doc = "The klibs the sources compile against, e.g. kt_native_library targets. They are for the same konan target.",
+            providers = [KtKlibInfo],
+        ),
+        "associates": attr.label_list(
+            doc = """kt_native_library targets whose internal declarations the srcs see, e.g. the library that a library
+            of tests is for. They are deps of the library too. The srcs compile against their header klibs when they
+            write one (see the build setting experimental_native_header_klibs): a header klib keeps internal
+            declarations.""",
             providers = [KtKlibInfo],
         ),
         "exports": attr.label_list(

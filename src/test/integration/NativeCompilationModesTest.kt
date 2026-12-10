@@ -72,6 +72,14 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
           srcs = ["Greeter.kt"],
       )
 
+      # A library of tests of greeter, which greeter_test runs with its own.
+      kt_native_library(
+          name = "greeter_test_lib",
+          testonly = True,
+          srcs = ["GreeterLibraryTest.kt"],
+          associates = [":greeter"],
+      )
+
       # With header klibs, app compiles against the header klib of greeter.
       kt_native_library(
           name = "app",
@@ -110,6 +118,7 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
           name = "greeter_test",
           srcs = ["GreeterTest.kt"],
           associates = [":greeter"],
+          test_libraries = [":greeter_test_lib"],
       )
       """.trimIndent(),
     )
@@ -185,6 +194,22 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
           @Test
           fun decorates() {
               assertEquals("NATIVE", decorate("native"))
+          }
+      }
+      """.trimIndent(),
+    )
+
+    workspace.resolve("GreeterLibraryTest.kt").writeText(
+      """
+      package greeter
+
+      import kotlin.test.Test
+      import kotlin.test.assertEquals
+
+      class GreeterLibraryTest {
+          @Test
+          fun decoratesFromALibrary() {
+              assertEquals("LIBRARY", decorate("library"))
           }
       }
       """.trimIndent(),
@@ -283,7 +308,19 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
         "Hello, NATIVE! Goodbye, native!! Visit 2.",
         bazel("run", *flags, "//:hello_opt").trim(),
       )
-      bazel("test", *flags, "--test_output=errors", "//:greeter_test")
+      // A runner without the tests of a klib passes: the names of the tests it ran are in its
+      // log, those of the srcs of the test and those of its test library.
+      val greeterTestLog = bazel("test", *flags, "--test_output=all", "//:greeter_test")
+      for (test in listOf(
+        "GreeterTest.greets",
+        "GreeterTest.decorates",
+        "GreeterLibraryTest.decoratesFromALibrary",
+      )) {
+        assertTrue(
+          "${mode.name}: //:greeter_test ran $test: $greeterTestLog",
+          "[       OK ] greeter.$test" in greeterTestLog,
+        )
+      }
 
       bazel("build", *flags, "//:debug_trace", "//:debug_trace_test")
       val debugBinary = workspace.resolve("bazel-bin/debug_trace.kexe")
@@ -541,7 +578,8 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
   /**
    * Checks the cache actions of greeter and of app, which depends on it, and the links of [hello],
    * which links both, and of [greeterTest], whose associate is greeter: those of the caches of
-   * debug code or, with [optimized], of optimized code, which a link with `-opt` reads.
+   * debug code or, with [optimized], of optimized code, which a link with `-opt` reads. The test
+   * library of greeterTest has a cache action too, which its link does not use.
    */
   private fun checkCaches(
     mode: Mode,
@@ -565,7 +603,10 @@ class NativeCompilationModesTest : BazelIntegrationTestBase() {
     val systemCache = "$hostTarget-${if (optimized) "opt" else "g"}STATIC-system"
     val greeter = cacheOf("greeter")
     val app = cacheOf("app")
-    assertEquals("${mode.name}: the cache actions: $cacheActions", 2, cacheActions.size)
+
+    // The aspect registers the cache action of the test library, as of any library below a link.
+    cacheOf("greeter_test_lib")
+    assertEquals("${mode.name}: the cache actions: $cacheActions", 3, cacheActions.size)
 
     // The launcher finishes the cache konanc writes, and writes its ABI tree.
     for ((library, arguments) in mapOf("greeter" to greeter, "app" to app)) {

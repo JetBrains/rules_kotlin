@@ -1,4 +1,4 @@
-"""Tests for kt_multiplatform_test: the test fragments it derives, the tests it declares, their friends and what the JVM and Android tests run.
+"""Tests for kt_multiplatform_test: the test library it declares, with its fragments and friends, the tests that run it, and what the JVM and Android tests run.
 
 The tests are those of `mpp`, the library of multiplatform_test.bzl, and of an Android library.
 The native tests use the fake toolchains of //src/test/starlark/internal/native (see common.bzl
@@ -11,7 +11,9 @@ compatible with every test of a test_suite.
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_java//java:defs.bzl", "JavaInfo", "java_library")
+load("//kotlin:jvm.bzl", "kt_jvm_test")
 load("//kotlin:kmp.bzl", "kt_multiplatform_library", "kt_multiplatform_test")
+load("//kotlin:native.bzl", "kt_native_test")
 
 # buildifier: disable=bzl-visibility
 load("//kotlin/internal/kmp:declaration.bzl", "TEST_NODES", "TEST_QUALIFIED_ATTRS", "parse_declaration")
@@ -68,7 +70,9 @@ def _labels(targets):
 _TestAttrsInfo = provider(
     doc = "The attributes of a test of a platform, or of the test_suite, that the macro sets.",
     fields = {
+        "args": "list of string: its args, those of a native test.",
         "associates": "list of string: the labels of its associates.",
+        "data": "list of string: the labels of its data.",
         "deps": "list of string: the labels of its deps.",
         "jvm_flags": "list of string: its jvm_flags, those of a JVM test.",
         "kmp_fragments": "list of string: the labels of its kmp_fragments.",
@@ -80,6 +84,7 @@ _TestAttrsInfo = provider(
         "size": "string: its size.",
         "tags": "list of string: its tags.",
         "test_class": "string: its test_class, that of a JVM test.",
+        "test_libraries": "list of string: the labels of its test_libraries.",
         "tests": "list of string: the labels of its tests, those of a test_suite.",
     },
 )
@@ -87,7 +92,9 @@ _TestAttrsInfo = provider(
 def _test_attrs_aspect_impl(_target, ctx):
     attr = ctx.rule.attr
     return [_TestAttrsInfo(
+        args = getattr(attr, "args", []),
         associates = _labels(getattr(attr, "associates", [])),
+        data = _labels(getattr(attr, "data", [])),
         deps = _labels(getattr(attr, "deps", [])),
         jvm_flags = getattr(attr, "jvm_flags", []),
         kmp_fragments = _labels(getattr(attr, "kmp_fragments", [])),
@@ -101,6 +108,7 @@ def _test_attrs_aspect_impl(_target, ctx):
         size = getattr(attr, "size", ""),
         tags = attr.tags,
         test_class = getattr(attr, "test_class", ""),
+        test_libraries = _labels(getattr(attr, "test_libraries", [])),
         tests = _labels(getattr(attr, "tests", [])),
     )]
 
@@ -165,12 +173,12 @@ def _assert_fragments(env, args, attr):
     asserts.equals(env, attr.refines, prefixed(args, "-Xfragment-refines="))
     asserts.equals(env, bool(attr.fragments), "-Xmulti-platform" in args, str(args))
 
-def _jvm_test_impl(ctx):
+def _jvm_library_test_impl(ctx):
     env = analysistest.begin(ctx)
 
-    # The JVM or Android test compiles the test fragments of the qualifiers covering its platform,
-    # and its own sources as the leaf, named after the platform, with the library of the platform
-    # as friend: they see its internal declarations.
+    # The test library of the JVM or of Android compiles the test fragments of the qualifiers
+    # covering its platform, and its own sources as the leaf, named after the platform, with the
+    # library of the platform as friend: they see its internal declarations.
     target = analysistest.target_under_test(env)
     argv = single_action(env, "KotlinCompile").argv
     _assert_fragments(env, argv, ctx.attr)
@@ -180,7 +188,6 @@ def _jvm_test_impl(ctx):
     asserts.equals(env, [_label(ctx.attr.associate)], info.associates)
     asserts.equals(env, [_label(dep) for dep in ctx.attr.deps], info.deps)
     asserts.equals(env, [_label(fragment) for fragment in ctx.attr.kmp_fragments], info.kmp_fragments)
-    asserts.equals(env, ctx.attr.test_size, info.size)
     asserts.equals(env, ["manual"], info.tags)
 
     # The options of the qualifiers covering the platform are those of its compilation, in their
@@ -190,25 +197,52 @@ def _jvm_test_impl(ctx):
     asserts.equals(env, ctx.attr.kmp_opts, [value for value in passthrough if value in ctx.attr.kmp_opts])
     asserts.equals(env, [_label(resource) for resource in ctx.attr.resources], info.resources)
 
-    # Without a test class of its own, the test runs the suite over its own jar, which the system
-    # property names by its path from the root of the repository.
-    jar = target[JavaInfo].runtime_output_jars[0]
-    asserts.equals(env, target.label.name + ".jar", jar.basename)
+    # Its jar is the one the suite of its test reads.
+    jars = [jar.short_path for jar in target[JavaInfo].runtime_output_jars]
+    asserts.true(env, ctx.attr.jar in jars, "%s should be one of %s" % (ctx.attr.jar, jars))
+
+    return analysistest.end(env)
+
+def _jvm_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    # The JVM or Android test compiles nothing: the test library of its platform is the first of
+    # its runtime deps.
+    target = analysistest.target_under_test(env)
+    asserts.equals(env, [], [action for action in analysistest.target_actions(env) if action.mnemonic == "KotlinCompile"])
+    info = target[_TestAttrsInfo]
+    asserts.equals(env, [], info.associates)
+    asserts.equals(env, [], info.kmp_fragments)
+    asserts.equals(env, [_label(dep) for dep in ctx.attr.expected_data], info.data)
+    asserts.equals(env, [_label(dep) for dep in ctx.attr.runtime_deps], info.runtime_deps[:len(ctx.attr.runtime_deps)])
+    asserts.equals(env, ctx.attr.test_size, info.size)
+    asserts.equals(env, ["manual"], info.tags)
     asserts.equals(env, ctx.attr.test_class, info.test_class)
+
+    # Without a test class of its own, the test runs the suite over the jar of its test library,
+    # which the system property names by its path from the root of the repository.
     if ctx.attr.suite:
-        asserts.equals(env, ["-Drules_kotlin.kmp.test_jar=" + jar.short_path] + ctx.attr.jvm_flags, info.jvm_flags)
-        asserts.equals(env, [_label(dep) for dep in ctx.attr.runtime_deps] + [_SUITE], info.runtime_deps)
+        asserts.equals(
+            env,
+            ["-Drules_kotlin.kmp.test_jar=" + ctx.attr.suite_jar] + ctx.attr.jvm_flags,
+            info.jvm_flags,
+        )
+        asserts.equals(
+            env,
+            [_label(dep) for dep in ctx.attr.runtime_deps] + [_SUITE],
+            info.runtime_deps,
+        )
     else:
         asserts.equals(env, ctx.attr.jvm_flags, info.jvm_flags)
         asserts.equals(env, [_label(dep) for dep in ctx.attr.runtime_deps], info.runtime_deps)
 
     return analysistest.end(env)
 
-def _native_test_impl(ctx):
+def _native_library_test_impl(ctx):
     env = analysistest.begin(ctx)
 
-    # The native test compiles, for the konan target, the test fragments of the qualifiers covering
-    # it and its own sources as the leaf, which may be empty, into the klib its link includes.
+    # The native test library compiles, for the konan target, the test fragments of the qualifiers
+    # covering it and its own sources as the leaf, which may be empty.
     compile = single_action(env, "KotlinNativeKlibCompile")
     tool = tool_arguments(compile.argv)
     _assert_fragments(env, tool, ctx.attr)
@@ -218,26 +252,74 @@ def _native_test_impl(ctx):
     # their order.
     asserts.equals(env, ctx.attr.opts, [argument for argument in tool if argument in ctx.attr.opts])
 
-    # The native library is the friend, by the path of its -l argument, and a dep of the link.
+    # The native library is the friend, by the path of its -l argument.
     friend = [path for path in libraries(tool) if _basename(path) == ctx.attr.friend_klib]
     asserts.equals(env, 1, len(friend), str(libraries(tool)))
     asserts.equals(env, friend, [argument_after(tool, "-friend-modules")])
-    link_tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
-    asserts.equals(env, ctx.attr.produce, argument_after(link_tool, "-produce"))
-    asserts.true(env, "-generate-test-runner" in link_tool, str(link_tool))
-    asserts.equals(env, ["__EXECROOT__/" + compile.outputs.to_list()[0].path], prefixed(link_tool, "-Xinclude="))
-    asserts.true(env, ctx.attr.friend_klib in [_basename(path) for path in libraries(link_tool)], str(link_tool))
 
     target = analysistest.target_under_test(env)
     info = target[_TestAttrsInfo]
     asserts.equals(env, [_label(ctx.attr.associate)], info.associates)
     asserts.equals(env, [_label(fragment) for fragment in ctx.attr.kmp_fragments], info.kmp_fragments)
     asserts.equals(env, ctx.attr.opts, info.opts)
-    asserts.equals(env, ctx.attr.test_size, info.size)
     asserts.equals(env, ["manual"], info.tags)
 
-    # The library of the iOS tests is what a test bundle links.
-    asserts.equals(env, ctx.attr.produce == "static", CcInfo in target)
+    return analysistest.end(env)
+
+def _assert_runs_test_library(env, link_tool, attr):
+    # The link includes the klib of the test library, whose tests the generated runner then has,
+    # and links the klibs below it, the library under test among them.
+    included = [_basename(path) for path in prefixed(link_tool, "-Xinclude=")]
+    asserts.equals(env, [attr.runner_klib, attr.test_library_klib], included)
+    asserts.equals(env, attr.linked, sorted([_basename(path) for path in libraries(link_tool)]))
+    info = analysistest.target_under_test(env)[_TestAttrsInfo]
+    asserts.equals(env, [], info.associates)
+    asserts.equals(env, [_label(attr.test_library)], info.test_libraries)
+    asserts.equals(env, [], info.opts)
+    asserts.equals(env, ["manual"], info.tags)
+
+def _native_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    # The native test compiles the launcher of the rules alone, without fragments.
+    compile = single_action(env, "KotlinNativeKlibCompile")
+    compile_tool = tool_arguments(compile.argv)
+    asserts.equals(env, ["TestLauncher.kt"], [_basename(path) for path in launcher_values(compile.argv, "--source")])
+    asserts.equals(env, [], prefixed(compile_tool, "-Xfragments="))
+    asserts.false(env, "-Xmulti-platform" in compile_tool, str(compile_tool))
+
+    link_tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
+    asserts.equals(env, ctx.attr.produce, argument_after(link_tool, "-produce"))
+    asserts.true(env, "-generate-test-runner" in link_tool, str(link_tool))
+    asserts.equals(env, ["__EXECROOT__/" + compile.outputs.to_list()[0].path], prefixed(link_tool, "-Xinclude=")[0:1])
+    _assert_runs_test_library(env, link_tool, ctx.attr)
+
+    info = analysistest.target_under_test(env)[_TestAttrsInfo]
+    asserts.equals(env, ctx.attr.expected_args, info.args)
+    asserts.equals(env, ctx.attr.test_size, info.size)
+
+    return analysistest.end(env)
+
+def _native_xctest_library_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    # The library of the iOS tests compiles the launcher of the rules alone, without fragments;
+    # it is no test and has no size.
+    compile = single_action(env, "KotlinNativeKlibCompile")
+    compile_tool = tool_arguments(compile.argv)
+    launcher = launcher_values(compile.argv, "--source")
+    asserts.equals(env, 1, len(launcher), str(launcher))
+    asserts.true(env, launcher[0].endswith("mpp_test_ios_lib_XCTestLauncher.kt"), str(launcher))
+    asserts.equals(env, [], prefixed(compile_tool, "-Xfragments="))
+    asserts.false(env, "-Xmulti-platform" in compile_tool, str(compile_tool))
+
+    link_tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
+    asserts.equals(env, "static", argument_after(link_tool, "-produce"))
+    asserts.true(env, "-generate-test-runner" in link_tool, str(link_tool))
+    _assert_runs_test_library(env, link_tool, ctx.attr)
+
+    # It is what a test bundle links.
+    asserts.true(env, CcInfo in analysistest.target_under_test(env))
 
     return analysistest.end(env)
 
@@ -285,28 +367,54 @@ _FRAGMENT_FLAGS_ATTRS = {
     "kmp_fragments": attr.string_list(doc = "the names of the expected kmp_fragments, in the package, in order"),
     "refines": attr.string_list(doc = "the expected -Xfragment-refines, `<fragment>:<refined>`, in order"),
     "sources": attr.string_list(doc = "the expected -Xfragment-sources, `<fragment>:<basename>`, in order"),
-    "test_size": attr.string(doc = "the expected size of the test"),
 }
-_JVM_ATTRS = dict(_FRAGMENT_FLAGS_ATTRS, **{
+_JVM_LIBRARY_ATTRS = dict(_FRAGMENT_FLAGS_ATTRS, **{
     "deps": attr.string_list(doc = "the names of the expected deps, in the package, in order"),
     "friend_jar": attr.string(doc = "the basename of the jar of the associate the compilation gets as friend"),
-    "jvm_flags": attr.string_list(doc = "the expected jvm_flags, without the one of the suite"),
+    "jar": attr.string(doc = "the jar of the library, by its path from the root of the repository"),
     "kmp_opts": attr.string_list(doc = "the expected kmp_opts, in order"),
     "resources": attr.string_list(doc = "the names of the expected resources, in the package, in order"),
+})
+_JVM_ATTRS = {
+    "expected_data": attr.string_list(doc = "the expected data of the runner, in the package"),
+    "jvm_flags": attr.string_list(doc = "the expected jvm_flags, without the one of the suite"),
     "runtime_deps": attr.string_list(doc = "the names of the expected runtime_deps, in the package, without the suite"),
     "suite": attr.bool(doc = "whether the test runs the suite"),
+    "suite_jar": attr.string(doc = "the path of the library jar the suite reads"),
     "test_class": attr.string(doc = "the expected test_class"),
-})
-_NATIVE_ATTRS = dict(_FRAGMENT_FLAGS_ATTRS, **{
+    "test_size": attr.string(doc = "the expected size of the test"),
+}
+_NATIVE_LIBRARY_ATTRS = dict(_FRAGMENT_FLAGS_ATTRS, **{
     "friend_klib": attr.string(doc = "the basename of the klib of the associate"),
     "opts": attr.string_list(doc = "the expected opts, in order"),
-    "produce": attr.string(doc = "what the link produces", default = "program"),
     "srcs": attr.string_list(doc = "the basenames of the expected sources, in order"),
 })
+_NATIVE_XCTEST_ATTRS = {
+    "linked": attr.string_list(doc = "the basenames of the klibs the link gets with -l, sorted"),
+    "runner_klib": attr.string(doc = "the basename of the private klib of the target"),
+    "test_library": attr.string(doc = "the name of the test library, in the package"),
+    "test_library_klib": attr.string(doc = "the basename of the klib of the test library"),
+}
+_NATIVE_ATTRS = dict(_NATIVE_XCTEST_ATTRS, **{
+    "expected_args": attr.string_list(doc = "the expected args of the test"),
+    "produce": attr.string(doc = "what the link produces", default = "program"),
+    "test_size": attr.string(doc = "the expected size of the test"),
+})
 
+jvm_library_test = analysistest.make(
+    _jvm_library_test_impl,
+    attrs = _JVM_LIBRARY_ATTRS,
+    extra_target_under_test_aspects = [_test_attrs_aspect],
+)
 jvm_test = analysistest.make(
     _jvm_test_impl,
     attrs = _JVM_ATTRS,
+    extra_target_under_test_aspects = [_test_attrs_aspect],
+)
+native_library_linux_arm64_test = analysistest.make(
+    _native_library_test_impl,
+    attrs = _NATIVE_LIBRARY_ATTRS,
+    config_settings = for_target("linux_arm64"),
     extra_target_under_test_aspects = [_test_attrs_aspect],
 )
 native_linux_arm64_test = analysistest.make(
@@ -318,9 +426,15 @@ native_linux_arm64_test = analysistest.make(
 
 # The library of the iOS tests compiles its XCTest case with the C++ toolchain.
 _IOS_SIMULATOR = with_fake_cc_toolchain(for_target("ios_simulator_arm64"))
+native_library_ios_simulator_arm64_test = analysistest.make(
+    _native_library_test_impl,
+    attrs = _NATIVE_LIBRARY_ATTRS,
+    config_settings = _IOS_SIMULATOR,
+    extra_target_under_test_aspects = [_test_attrs_aspect],
+)
 native_ios_simulator_arm64_test = analysistest.make(
-    _native_test_impl,
-    attrs = _NATIVE_ATTRS,
+    _native_xctest_library_test_impl,
+    attrs = _NATIVE_XCTEST_ATTRS,
     config_settings = _IOS_SIMULATOR,
     extra_target_under_test_aspects = [_test_attrs_aspect],
 )
@@ -367,23 +481,23 @@ def _suite_attrs_test(ctx):
     asserts.equals(
         env,
         {
-            "jvm_flags": ["-Drules_kotlin.kmp.test_jar=shared/tests/shared_test_jvm.jar"],
+            "jvm_flags": ["-Drules_kotlin.kmp.test_jar=shared/tests/shared_test_lib_jvm.jar"],
             "runtime_deps": [suite],
             "test_class": _SUITE_CLASS,
         },
-        suite_attrs("shared/tests", "shared_test_jvm", {}),
+        suite_attrs("shared/tests", "shared_test_lib_jvm.jar", {}),
     )
     asserts.equals(
         env,
-        ["-Drules_kotlin.kmp.test_jar=shared_test_jvm.jar"],
-        suite_attrs("", "shared_test_jvm", {})["jvm_flags"],
+        ["-Drules_kotlin.kmp.test_jar=shared_test_lib_jvm.jar"],
+        suite_attrs("", "shared_test_lib_jvm.jar", {})["jvm_flags"],
     )
 
     # The attributes of the test stay: its flags follow the property, the suite its runtime deps.
     asserts.equals(
         env,
         {
-            "jvm_flags": ["-Drules_kotlin.kmp.test_jar=shared/shared_test_android.jar", "-Xmx1g"],
+            "jvm_flags": ["-Drules_kotlin.kmp.test_jar=shared/libshared_test_lib_android.jar", "-Xmx1g"],
             "main_class": _TEST_RUNNER,
             "manifest": "AndroidManifest.xml",
             "runtime_deps": [":robolectric", suite],
@@ -391,7 +505,7 @@ def _suite_attrs_test(ctx):
         },
         suite_attrs(
             "shared",
-            "shared_test_android",
+            "libshared_test_lib_android.jar",
             {
                 "jvm_flags": ["-Xmx1g"],
                 "main_class": _TEST_RUNNER,
@@ -406,7 +520,7 @@ def _suite_attrs_test(ctx):
         {"jvm_flags": ["-Xmx1g"], "test_class": "shared.GreetingTest"},
         {"main_class": "shared.TestMain", "runtime_deps": [":runner"]},
     ]:
-        asserts.equals(env, explicit, suite_attrs("shared", "shared_test_jvm", explicit))
+        asserts.equals(env, explicit, suite_attrs("shared", "shared_test_lib_jvm.jar", explicit))
 
     return unittest.end(env)
 
@@ -760,6 +874,31 @@ def test_macro_test_suite(name):
         tags = ["manual"],
     )
 
+    # The Android test library has only the sources of its common fragment, and its deps have no
+    # manifest or Android-specific sources to make rules_android accept them.
+    kt_multiplatform_library(
+        name = "tm_jvm_android",
+        deps = [":tm_junit"],
+        platforms = [
+            "jvm",
+            "android",
+        ],
+        srcs = ["testdata/Greeting.kt"],
+        tags = ["manual"],
+    )
+    kt_multiplatform_test(
+        name = "tm_jvm_android_test",
+        deps = [":tm_junit"],
+        library = ":tm_jvm_android",
+        platforms = [
+            "jvm",
+            "android",
+        ],
+        srcs = ["testdata/test/GreetingTest.kt"],
+        srcs_jvm = ["testdata/test/Expected.jvm.kt"],
+        tags = ["manual"],
+    )
+
     # The test of Android is a kt_android_local_test of the Android library.
     kt_multiplatform_library(
         name = "tm_android",
@@ -784,6 +923,35 @@ def test_macro_test_suite(name):
         resources_android = ["testdata/Standalone.kt"],
         srcs_android = ["testdata/test/Expected.jvm.kt"],
         tags = ["manual"],
+    )
+
+    # A test without the macro, of the public rules alone: a testonly library of the test sources,
+    # whose library of each platform has the library of that platform under test as associate, and
+    # a test per platform, which has no sources and runs it.
+    kt_multiplatform_library(
+        name = "tm_custom_test_lib",
+        testonly = True,
+        srcs = ["testdata/test/GreetingTest.kt"],
+        jvm = dict(associates = [":mpp_jvm"]),
+        native = dict(associates = [":mpp_native"]),
+        platforms = [
+            "jvm",
+            "linux_arm64",
+        ],
+        srcs_jvm = ["testdata/test/Expected.jvm.kt"],
+        srcs_native = ["testdata/test/Expected.native.kt"],
+        tags = ["manual"],
+    )
+    kt_jvm_test(
+        name = "tm_custom_test_jvm",
+        tags = ["manual"],
+        test_class = "kmp.test.GreetingTest",
+        runtime_deps = [":tm_custom_test_lib_jvm"],
+    )
+    kt_native_test(
+        name = "tm_custom_test_native",
+        tags = ["manual"],
+        test_libraries = [":tm_custom_test_lib_native"],
     )
 
     # The env of the macro, which names a file of the data of every test, and what the tests
@@ -909,83 +1077,103 @@ def test_macro_test_suite(name):
         ],
     )
 
-    jvm_test(
-        name = "test_macro_jvm_test",
-        target_under_test = ":mpp_test_jvm",
+    jvm_library_test(
+        name = "test_macro_jvm_library_test",
+        target_under_test = ":mpp_test_lib_jvm",
         associate = "mpp_jvm",
         deps = ["tm_junit"],
-        fragments = [
-            "common",
-            "jvm_linux",
-            "jvm",
-        ],
+        fragments = ["common", "jvm_linux", "jvm"],
         friend_jar = "mpp_jvm.abi.jar",
-        jvm_flags = ["-Xmx1g"],
-        kmp_fragments = ["mpp_test_fragment_jvm_linux"],
-        kmp_opts = [
-            "-Xcommon",
-            "-Xjvm-linux",
-            "-Xjvm",
-        ],
-        refines = [
-            "jvm_linux:common",
-            "jvm:jvm_linux",
-        ],
-        resources = [
-            "testdata/Greeting.kt",
-            "testdata/Standalone.kt",
-        ],
-        runtime_deps = ["tm_runtime"],
+        kmp_fragments = ["mpp_test_lib_fragment_jvm_linux"],
+        kmp_opts = ["-Xcommon", "-Xjvm-linux", "-Xjvm"],
+        refines = ["jvm_linux:common", "jvm:jvm_linux"],
+        resources = ["testdata/Greeting.kt", "testdata/Standalone.kt"],
+        jar = _PACKAGE + "/mpp_test_lib_jvm.jar",
         sources = [
             "common:GreetingTest.kt",
             "jvm_linux:JvmLinuxTest.kt",
             "jvm:Expected.jvm.kt",
         ],
+    )
+    jvm_test(
+        name = "test_macro_jvm_test",
+        target_under_test = ":mpp_test_jvm",
+        expected_data = [],
+        jvm_flags = ["-Xmx1g"],
+        runtime_deps = ["mpp_test_lib_jvm", "tm_runtime"],
         suite = True,
+        suite_jar = _PACKAGE + "/mpp_test_lib_jvm.jar",
         test_class = _SUITE_CLASS,
         test_size = "small",
     )
     jvm_test(
-        name = "test_macro_explicit_test_class_test",
-        target_under_test = ":mpp_explicit_test_jvm",
+        name = "test_macro_jvm_data_test",
+        target_under_test = ":mpp_env_test_jvm",
+        expected_data = ["testdata/Greeting.kt"],
+        jvm_flags = [],
+        runtime_deps = ["mpp_env_test_lib_jvm"],
+        suite = True,
+        suite_jar = _PACKAGE + "/mpp_env_test_lib_jvm.jar",
+        test_class = _SUITE_CLASS,
+        test_size = "medium",
+    )
+    jvm_library_test(
+        name = "test_macro_explicit_test_class_library_test",
+        target_under_test = ":mpp_explicit_test_lib_jvm",
         associate = "mpp_jvm",
         fragments = [
             "common",
             "jvm",
         ],
         friend_jar = "mpp_jvm.abi.jar",
-        kmp_fragments = ["mpp_explicit_test_fragment_common"],
+        jar = _PACKAGE + "/mpp_explicit_test_lib_jvm.jar",
+        kmp_fragments = ["mpp_explicit_test_lib_fragment_common"],
         refines = ["jvm:common"],
         sources = [
             "common:GreetingTest.kt",
             "jvm:Expected.jvm.kt",
         ],
+    )
+    jvm_test(
+        name = "test_macro_explicit_test_class_test",
+        target_under_test = ":mpp_explicit_test_jvm",
+        expected_data = [],
+        runtime_deps = ["mpp_explicit_test_lib_jvm"],
         suite = False,
         test_class = "kmp.test.GreetingTest",
         test_size = "medium",
     )
 
+    jvm_library_test(
+        name = "test_macro_pruned_library_test",
+        target_under_test = ":mpp_pruned_test_lib_jvm",
+        associate = "mpp_jvm",
+        friend_jar = "mpp_jvm.abi.jar",
+        jar = _PACKAGE + "/mpp_pruned_test_lib_jvm.jar",
+    )
     jvm_test(
         name = "test_macro_pruned_test",
         target_under_test = ":mpp_pruned_test_jvm",
-        associate = "mpp_jvm",
-        friend_jar = "mpp_jvm.abi.jar",
+        expected_data = [],
+        runtime_deps = ["mpp_pruned_test_lib_jvm"],
         suite = True,
+        suite_jar = _PACKAGE + "/mpp_pruned_test_lib_jvm.jar",
         test_class = _SUITE_CLASS,
         test_size = "medium",
     )
 
     # The Android SDK of the workspace is not known to resolve on Windows.
-    jvm_test(
-        name = "test_macro_android_test",
-        target_under_test = ":tm_android_test_android",
+    jvm_library_test(
+        name = "test_macro_android_library_test",
+        target_under_test = ":tm_android_test_lib_android",
         associate = "tm_android_android",
         fragments = [
             "common",
             "android",
         ],
         friend_jar = "tm_android_android.abi.jar",
-        kmp_fragments = ["tm_android_test_fragment_common"],
+        jar = _PACKAGE + "/libtm_android_test_lib_android.jar",
+        kmp_fragments = ["tm_android_test_lib_fragment_common"],
         kmp_opts = [
             "-Xcommon",
             "-Xandroid",
@@ -999,34 +1187,57 @@ def test_macro_test_suite(name):
             "common:GreetingTest.kt",
             "android:Expected.jvm.kt",
         ],
+        target_compatible_with = not_on_windows(),
+    )
+    jvm_test(
+        name = "test_macro_android_test",
+        target_under_test = ":tm_android_test_android",
+        expected_data = [],
+        runtime_deps = ["tm_android_test_lib_android"],
         suite = True,
+        suite_jar = _PACKAGE + "/libtm_android_test_lib_android.jar",
+        target_compatible_with = not_on_windows(),
+        test_class = _SUITE_CLASS,
+        test_size = "medium",
+    )
+    jvm_library_test(
+        name = "test_macro_android_fragments_library_test",
+        target_under_test = ":tm_jvm_android_test_lib_android",
+        associate = "tm_jvm_android_android",
+        deps = ["tm_junit"],
+        fragments = [
+            "common",
+            "android",
+        ],
+        friend_jar = "tm_jvm_android_android.abi.jar",
+        jar = _PACKAGE + "/libtm_jvm_android_test_lib_android.jar",
+        kmp_fragments = ["tm_jvm_android_test_lib_fragment_common"],
+        refines = ["android:common"],
+        sources = ["common:GreetingTest.kt"],
+        target_compatible_with = not_on_windows(),
+    )
+    jvm_test(
+        name = "test_macro_android_fragments_test",
+        target_under_test = ":tm_jvm_android_test_android",
+        expected_data = [],
+        runtime_deps = ["tm_jvm_android_test_lib_android"],
+        suite = True,
+        suite_jar = _PACKAGE + "/libtm_jvm_android_test_lib_android.jar",
         target_compatible_with = not_on_windows(),
         test_class = _SUITE_CLASS,
         test_size = "medium",
     )
 
     # The leaf of the Linux target refines the fragments of the alias and of native, and has no
-    # source but the launcher of the rules.
-    native_linux_arm64_test(
-        name = "test_macro_native_linux_test",
-        target_under_test = ":mpp_test_native",
+    # source.
+    native_library_linux_arm64_test(
+        name = "test_macro_native_library_test",
+        target_under_test = ":mpp_test_lib_native",
         associate = "mpp_native",
-        fragments = [
-            "common",
-            "jvm_linux",
-            "native",
-            "linux_arm64",
-        ],
+        fragments = ["common", "jvm_linux", "native", "linux_arm64"],
         friend_klib = "mpp_native.klib",
-        kmp_fragments = [
-            "mpp_test_fragment_jvm_linux",
-            "mpp_test_fragment_native",
-        ],
-        opts = [
-            "-Xcommon",
-            _OPT_IN,
-            "-Xjvm-linux",
-        ],
+        kmp_fragments = ["mpp_test_lib_fragment_jvm_linux", "mpp_test_lib_fragment_native"],
+        opts = ["-Xcommon", _OPT_IN, "-Xjvm-linux"],
         refines = [
             "jvm_linux:common",
             "native:common",
@@ -1037,24 +1248,28 @@ def test_macro_test_suite(name):
             "common:GreetingTest.kt",
             "jvm_linux:JvmLinuxTest.kt",
             "native:Expected.native.kt",
-            "linux_arm64:TestLauncher.kt",
         ],
-        srcs = [
-            "GreetingTest.kt",
-            "JvmLinuxTest.kt",
-            "Expected.native.kt",
-            "TestLauncher.kt",
-        ],
+        srcs = ["GreetingTest.kt", "JvmLinuxTest.kt", "Expected.native.kt"],
+        target_compatible_with = not_on_windows(),
+    )
+    native_linux_arm64_test(
+        name = "test_macro_native_linux_test",
+        target_under_test = ":mpp_test_native",
+        expected_args = ["--ktest_logger=SIMPLE"],
+        linked = ["mpp_native.klib"],
+        runner_klib = "mpp_test_native.klib",
+        test_library = "mpp_test_lib_native",
+        test_library_klib = "mpp_test_lib_native.klib",
         target_compatible_with = not_on_windows(),
         test_size = "small",
     )
 
-    # The tests of the iOS simulator link into the library of a test bundle, with the launcher of
-    # the rules as a source of their leaf, the native library as associate and the options of
-    # native and of ios; the library is no test and has no size.
-    native_ios_simulator_arm64_test(
-        name = "test_macro_ios_library_test",
-        target_under_test = ":mpp_test_ios_lib",
+    # The tests of the iOS simulator are those of the same test library, which compiles for it
+    # with the native library as associate and the options of native and of ios, and link into the
+    # library of a test bundle.
+    native_library_ios_simulator_arm64_test(
+        name = "test_macro_ios_native_library_test",
+        target_under_test = ":mpp_test_lib_native",
         associate = "mpp_native",
         fragments = [
             "common",
@@ -1062,13 +1277,12 @@ def test_macro_test_suite(name):
             "ios_simulator_arm64",
         ],
         friend_klib = "mpp_native.klib",
-        kmp_fragments = ["mpp_test_fragment_native"],
+        kmp_fragments = ["mpp_test_lib_fragment_native"],
         opts = [
             "-Xcommon",
             _OPT_IN,
             "-Xios",
         ],
-        produce = "static",
         refines = [
             "native:common",
             "ios_simulator_arm64:native",
@@ -1076,13 +1290,80 @@ def test_macro_test_suite(name):
         sources = [
             "common:GreetingTest.kt",
             "native:Expected.native.kt",
-            "ios_simulator_arm64:mpp_test_ios_lib_XCTestLauncher.kt",
         ],
         srcs = [
             "GreetingTest.kt",
             "Expected.native.kt",
-            "mpp_test_ios_lib_XCTestLauncher.kt",
         ],
+        target_compatible_with = not_on_windows(),
+    )
+    jvm_library_test(
+        name = "test_macro_custom_jvm_library_test",
+        target_under_test = ":tm_custom_test_lib_jvm",
+        associate = "mpp_jvm",
+        fragments = [
+            "common",
+            "jvm",
+        ],
+        friend_jar = "mpp_jvm.abi.jar",
+        jar = _PACKAGE + "/tm_custom_test_lib_jvm.jar",
+        kmp_fragments = ["tm_custom_test_lib_fragment_common"],
+        refines = ["jvm:common"],
+        sources = [
+            "common:GreetingTest.kt",
+            "jvm:Expected.jvm.kt",
+        ],
+    )
+    jvm_test(
+        name = "test_macro_custom_jvm_test",
+        target_under_test = ":tm_custom_test_jvm",
+        runtime_deps = ["tm_custom_test_lib_jvm"],
+        suite = False,
+        test_class = "kmp.test.GreetingTest",
+        test_size = "medium",
+    )
+    native_library_linux_arm64_test(
+        name = "test_macro_custom_native_library_test",
+        target_under_test = ":tm_custom_test_lib_native",
+        associate = "mpp_native",
+        fragments = [
+            "common",
+            "native",
+            "linux_arm64",
+        ],
+        friend_klib = "mpp_native.klib",
+        kmp_fragments = ["tm_custom_test_lib_fragment_native"],
+        refines = [
+            "native:common",
+            "linux_arm64:native",
+        ],
+        sources = [
+            "common:GreetingTest.kt",
+            "native:Expected.native.kt",
+        ],
+        srcs = [
+            "GreetingTest.kt",
+            "Expected.native.kt",
+        ],
+        target_compatible_with = not_on_windows(),
+    )
+    native_linux_arm64_test(
+        name = "test_macro_custom_native_test",
+        target_under_test = ":tm_custom_test_native",
+        linked = ["mpp_native.klib"],
+        runner_klib = "tm_custom_test_native.klib",
+        test_library = "tm_custom_test_lib_native",
+        test_library_klib = "tm_custom_test_lib_native.klib",
+        target_compatible_with = not_on_windows(),
+        test_size = "medium",
+    )
+    native_ios_simulator_arm64_test(
+        name = "test_macro_ios_library_test",
+        target_under_test = ":mpp_test_ios_lib",
+        linked = ["mpp_native.klib"],
+        runner_klib = "mpp_test_ios_lib.klib",
+        test_library = "mpp_test_lib_native",
+        test_library_klib = "mpp_test_lib_native.klib",
         target_compatible_with = not_on_windows(),
     )
     ios_test(
@@ -1098,8 +1379,9 @@ def test_macro_test_suite(name):
     )
 
     # The iOS targets go to the iOS test and its library, the other konan targets to the native
-    # test, which the macro does not declare without any; the test_suite has the tests declared,
-    # which an existing rule lists in the order of their labels.
+    # test, which the macro does not declare without any; the test library has the targets of a
+    # multiplatform library, and no fragment for a single list of sources; the test_suite has the
+    # tests declared, which an existing rule lists in the order of their labels.
     declared = [
         "mpp_explicit_test",
         "mpp_explicit_test_ios",
@@ -1109,15 +1391,36 @@ def test_macro_test_suite(name):
         "mpp_ios_test",
         "mpp_ios_test_ios",
         "mpp_ios_test_ios_lib",
+        "mpp_ios_test_lib_native",
         "mpp_ios_test_native",
         "mpp_pruned_test",
-        "mpp_pruned_test_fragment_common",
+        "mpp_pruned_test_lib",
+        "mpp_pruned_test_lib.fragments",
+        "mpp_pruned_test_lib_fragment_common",
         "mpp_pruned_test_jvm",
         "mpp_test",
+        "mpp_test.fragments",
+        "mpp_test_fragment_common",
         "mpp_test_ios",
         "mpp_test_ios_lib",
+        "mpp_test_lib",
+        "mpp_test_lib.fragments",
+        "mpp_test_lib_fragment_common",
+        "mpp_test_lib_fragment_jvm_linux",
+        "mpp_test_lib_fragment_native",
+        "mpp_test_lib_jvm",
+        "mpp_test_lib_native",
+        "mpp_test_lib_srcs",
         "mpp_test_jvm",
         "mpp_test_native",
+        "tm_jvm_android_test",
+        "tm_jvm_android_test_android",
+        "tm_jvm_android_test_jvm",
+        "tm_jvm_android_test_lib",
+        "tm_jvm_android_test_lib.fragments",
+        "tm_jvm_android_test_lib_android",
+        "tm_jvm_android_test_lib_fragment_common",
+        "tm_jvm_android_test_lib_jvm",
     ]
     declared_test(
         name = "test_macro_declared_targets_test",
@@ -1128,13 +1431,32 @@ def test_macro_test_suite(name):
             "mpp_ios_test",
             "mpp_ios_test_ios",
             "mpp_ios_test_ios_lib",
+            "mpp_ios_test_lib_native",
             "mpp_pruned_test",
+            "mpp_pruned_test_lib",
+            "mpp_pruned_test_lib.fragments",
             "mpp_pruned_test_jvm",
             "mpp_test",
             "mpp_test_ios",
             "mpp_test_ios_lib",
+            "mpp_test_lib",
+            "mpp_test_lib.fragments",
+            "mpp_test_lib_fragment_common",
+            "mpp_test_lib_fragment_jvm_linux",
+            "mpp_test_lib_fragment_native",
+            "mpp_test_lib_jvm",
+            "mpp_test_lib_native",
+            "mpp_test_lib_srcs",
             "mpp_test_jvm",
             "mpp_test_native",
+            "tm_jvm_android_test",
+            "tm_jvm_android_test_android",
+            "tm_jvm_android_test_jvm",
+            "tm_jvm_android_test_lib",
+            "tm_jvm_android_test_lib.fragments",
+            "tm_jvm_android_test_lib_android",
+            "tm_jvm_android_test_lib_fragment_common",
+            "tm_jvm_android_test_lib_jvm",
         ],
     )
     declared_test(
@@ -1188,11 +1510,11 @@ def test_macro_test_suite(name):
         ],
     )
 
-    # Without a native test, the library of the iOS tests still has the options of native, and
-    # not those of the iOS target it does not build for.
+    # Without a native test, the test library of the iOS tests still has the options of native,
+    # and not those of the iOS target it does not build for.
     opts_ios_simulator_arm64_test(
         name = "test_macro_ios_only_library_opts_test",
-        target_under_test = ":mpp_ios_test_ios_lib",
+        target_under_test = ":mpp_ios_test_lib_native",
         opts = [_OPT_IN],
         target_compatible_with = not_on_windows(),
     )
@@ -1208,19 +1530,20 @@ def test_macro_test_suite(name):
             for test, kwargs in ios_tests.items()
         ] + [
             "%s: %s" % (target, _compatibility(native.existing_rule(target)["target_compatible_with"]))
-            for target in ["mpp_test_ios_lib", "mpp_ios_test_ios_lib", "mpp_test_native"]
+            for target in ["mpp_test_ios_lib", "mpp_ios_test_ios_lib", "mpp_ios_test_lib_native", "mpp_test_native"]
         ],
         expected = [
             "mpp_test_ios: ios_simulator_arm64 macos_arm64",
             "mpp_ios_test_ios: ios_arm64 ios_simulator_arm64 macos_arm64 :macro_constraint :ios_constraint",
             "mpp_test_ios_lib: ios_simulator_arm64",
             "mpp_ios_test_ios_lib: ios_arm64 ios_simulator_arm64",
+            "mpp_ios_test_lib_native: ios_arm64 ios_simulator_arm64",
             "mpp_test_native: linux_arm64",
         ],
     )
     fragment_test(
         name = "test_macro_alias_fragment_test",
-        target_under_test = ":mpp_test_fragment_jvm_linux",
+        target_under_test = ":mpp_test_lib_fragment_jvm_linux",
         fragment = "jvm_linux",
         refines = ["common"],
         srcs = ["JvmLinuxTest.kt"],
@@ -1231,7 +1554,7 @@ def test_macro_test_suite(name):
     )
     fragments_graph_unix_test(
         name = "test_macro_fragments_graph_test",
-        target_under_test = ":mpp_test.fragments",
+        target_under_test = ":mpp_test_lib.fragments",
         graph = """\
 fragment common
   platforms: jvm, linux_arm64, ios_simulator_arm64
@@ -1257,7 +1580,7 @@ leaf linux_arm64
   refines: jvm_linux, native
 """,
         header = "#!/usr/bin/env sh\n",
-        launcher = "mpp_test.fragments.sh",
+        launcher = "mpp_test_lib.fragments.sh",
     )
     unittest.suite(
         "test_macro_helpers",
@@ -1273,21 +1596,34 @@ leaf linux_arm64
         tests = [
             ":test_macro_alias_fragment_test",
             ":test_macro_android_env_test",
+            ":test_macro_android_fragments_library_test",
+            ":test_macro_android_fragments_test",
+            ":test_macro_android_library_test",
             ":test_macro_android_test",
             ":test_macro_compatibility_test",
+            ":test_macro_custom_jvm_library_test",
+            ":test_macro_custom_jvm_test",
+            ":test_macro_custom_native_library_test",
+            ":test_macro_custom_native_test",
             ":test_macro_declared_targets_test",
+            ":test_macro_explicit_test_class_library_test",
             ":test_macro_explicit_test_class_test",
             ":test_macro_fragments_graph_test",
             ":test_macro_helpers",
             ":test_macro_ios_library_test",
+            ":test_macro_ios_native_library_test",
             ":test_macro_ios_only_library_opts_test",
             ":test_macro_ios_test",
             ":test_macro_ios_test_rule_test",
             ":test_macro_jvm_env_test",
+            ":test_macro_jvm_data_test",
+            ":test_macro_jvm_library_test",
             ":test_macro_jvm_test",
             ":test_macro_native_attrs_test",
             ":test_macro_native_env_test",
             ":test_macro_native_linux_test",
+            ":test_macro_native_library_test",
+            ":test_macro_pruned_library_test",
             ":test_macro_pruned_test",
             ":test_macro_shard_count_test",
             ":test_macro_test_suite_test",

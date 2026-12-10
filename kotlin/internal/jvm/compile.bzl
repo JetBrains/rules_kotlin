@@ -125,8 +125,8 @@ def _fragment_srcs(ctx, srcs, fragments):
     )
 
 def _kmp_platform(rule_kind):
-    """The platform of a JVM or Android library of a kt_multiplatform_library, or test of a kt_multiplatform_test: the name of its leaf fragment."""
-    return "android" if rule_kind in ["kt_android_library", "kt_android_local_test"] else "jvm"
+    """The platform of a JVM or Android library of a kt_multiplatform_library."""
+    return "android" if rule_kind == "kt_android_library" else "jvm"
 
 def _compiler_toolchains(ctx):
     """Creates a struct of the relevant compilation toolchains"""
@@ -1020,11 +1020,7 @@ def _kt_jvm_produce_output_jar_actions(
         generated_class_jar = generated_class_jar,
     )
 
-    # kt_android_local_test returns the InstrumentedFilesInfo of rules_android, which knows no
-    # kmp_fragments. Bazel 8 registers the baseline coverage action of the target in every call of
-    # instrumented_files_info: one more here, over the sources of the fragments too, is a conflict
-    # of two actions with the same output.
-    instrumented_files = None if rule_kind == "kt_android_local_test" else coverage_common.instrumented_files_info(
+    instrumented_files = coverage_common.instrumented_files_info(
         ctx,
         source_attributes = ["srcs"],
         dependency_attributes = ["associates", "deps", "exports", "runtime_deps", "data", "kmp_fragments"],

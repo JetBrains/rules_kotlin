@@ -1,9 +1,9 @@
 """kt_native_xctest_library: links Kotlin/Native tests into a library that an Apple test bundle runs.
 
 The srcs compile into a private klib, as for kt_native_test, with XCTestLauncher.kt, which gives the
-test runner konanc generates a C name. The link includes the klib in a static library,
-`_kt_native/<name>/lib<package>_<name>.a` (see link.bzl): the tests, the klibs of the deps and the
-Kotlin/Native runtime. The rule compiles XCTestShim.m, an XCTestCase whose test method calls the
+test runner konanc generates a C name. The link includes the klib, and the klibs of the
+test_libraries, in a static library, `_kt_native/<name>/lib<package>_<name>.a` (see link.bzl): the
+tests, the klibs of the deps and the Kotlin/Native runtime. The rule compiles XCTestShim.m, an XCTestCase whose test method calls the
 launcher, with the Objective-C compiler of the C++ toolchain, and provides both in a CcInfo:
 rules_apple's ios_unit_test links its `deps` into the test bundle, where XCTest finds the test case
 and the Kotlin tests run in the process of the test.
@@ -12,7 +12,7 @@ Only the test case is alwayslink. The static library links as konanc links a bin
 when something refers to it: konanc puts the static libraries that the klibs embed into it, e.g.
 those of Skia in a klib of Compose Multiplatform, some of them several times, and loading every
 object file of it gives duplicate symbols. The Kotlin code is one object file of the library, with
-the launcher, so the call of the test case loads the tests.
+the launcher and the tests of the test_libraries, so the call of the test case loads the tests.
 
 One test bundle links several of these libraries, so every global symbol of a library has the
 package and the name of its target (see _identifier): both sources are templates, for the names of
@@ -31,10 +31,8 @@ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-load("//kotlin/internal/kmp:fragment.bzl", "KtFragmentInfo")
-load("//kotlin/internal/kmp:fragments.bzl", "collect_fragments")
 load(":cache.bzl", "kt_native_cache_aspect")
-load(":link.bzl", "LINK_ATTRS", "link_native", "link_reads_caches")
+load(":link.bzl", "LINK_ATTRS", "TEST_LIBRARY_ATTRS", "link_native", "link_reads_caches")
 load(":providers.bzl", "KtKlibInfo")
 load(":targets.bzl", "KONAN_TARGETS")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
@@ -108,11 +106,9 @@ def _kt_native_xctest_library_impl(ctx):
     if not tc.is_apple:
         fail(("%s: kt_native_xctest_library builds for the test bundles of Apple platforms, but this target is %s; " +
               "set target_compatible_with to skip it") % (ctx.label, tc.konan_target))
-    launcher = _expand(ctx, ctx.file._launcher)
-    fragments = collect_fragments(ctx, ctx.attr.kmp_fragments, tc.konan_target, ctx.files.srcs + [launcher])
-    if fragments.srcs == [launcher]:
-        fail(("%s: kt_native_xctest_library has no sources, in its srcs or its kmp_fragments; " +
-              "the test bundle only runs the tests of its own sources") % ctx.label)
+    if not ctx.files.srcs and not ctx.attr.test_libraries:
+        fail(("%s: kt_native_xctest_library has no sources and no test_libraries; the test bundle runs the tests " +
+              "of its own sources and of its test_libraries, not those of its deps") % ctx.label)
 
     # The toolchain is optional: Bazel resolves toolchains before this function runs, so a mandatory
     # one would replace the messages above with a resolution error where the platform has none.
@@ -135,8 +131,9 @@ def _kt_native_xctest_library_impl(ctx):
         extra_outputs = [ctx.actions.declare_file(stem + "_api.h")],
         extra_deps = ctx.attr.associates,
         friends = [associate[KtKlibInfo].compile_klib for associate in ctx.attr.associates],
+        test_libraries = ctx.attr.test_libraries,
         extra_args = ["-generate-test-runner"],
-        fragments = fragments,
+        extra_srcs = [_expand(ctx, ctx.file._launcher)],
         progress_message = "Linking Kotlin/Native tests %{label} (" + tc.konan_target + ")",
     )
 
@@ -186,9 +183,10 @@ def _kt_native_xctest_library_impl(ctx):
     ]
 
 kt_native_xctest_library = rule(
-    doc = """Links the tests of the srcs into a static library that the test bundle of an Apple platform runs.
+    doc = """Links the tests of the srcs and of the test_libraries into a static library that the test bundle of an Apple platform runs.
 
-    Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`, like those of `kt_native_test`, which runs the
+    Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`, and are those of the `srcs` and of the
+    `kt_native_library` targets in `test_libraries`, like those of `kt_native_test`, which runs the
     tests of the exec host; this rule is for the tests of a platform a test bundle runs on, e.g. the iOS simulator. It
     provides a `CcInfo` with the tests, the klibs of the deps, the Kotlin/Native runtime and an XCTest case,
     `KotlinNativeTests_<package>_<name>`, whose one test method runs the Kotlin tests in the process of the test and
@@ -239,19 +237,13 @@ kt_native_xctest_library = rule(
     of a bundle with Kotlin tests alone sets `collect_code_coverage = False`, or the build
     `--experimental_use_llvm_covmap`, as the runner of rules_apple fails a test whose process wrote no profile.""",
     implementation = _kt_native_xctest_library_impl,
-    attrs = dict(LINK_ATTRS, **{
+    attrs = dict(LINK_ATTRS, **dict(TEST_LIBRARY_ATTRS, **{
         "associates": attr.label_list(
             doc = """kt_native_library targets whose internal declarations the srcs see. They are deps of the library
             too. The srcs compile against their header klibs when they write one (see the build setting
             experimental_native_header_klibs): a header klib keeps internal declarations.""",
             providers = [KtKlibInfo],
             aspects = [kt_native_cache_aspect],
-        ),
-        "kmp_fragments": attr.label_list(
-            doc = """The K2 fragments of a `kt_multiplatform_test` that the srcs refine, as for `kt_native_test`:
-            `kt_multiplatform_test` sets it, it is not set by hand. The test bundle runs the tests of the fragments
-            too.""",
-            providers = [KtFragmentInfo],
         ),
         "srcs": attr.label_list(
             doc = "Kotlin sources with the tests.",
@@ -265,7 +257,7 @@ kt_native_xctest_library = rule(
             default = "//kotlin/internal/native:XCTestShim.m",
             allow_single_file = True,
         ),
-    }),
+    })),
     cfg = kt_native_transition,
     fragments = ["cpp"],
     provides = [CcInfo],

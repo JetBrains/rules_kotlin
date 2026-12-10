@@ -163,6 +163,13 @@ def _provider_test_impl(ctx):
         _basenames(info.transitive_klibs.to_list()),
     )
 
+    # The klibs below it, which a link that includes its klib links: the closure without the klib.
+    asserts.equals(
+        env,
+        ["base_linux_arm64.klib", "exported_linux_arm64.klib", "reexported_linux_arm64.klib"],
+        _basenames(info.dep_klibs.to_list()),
+    )
+
     # What its dependents compile against: the same closure, in the same order, with the header klib
     # of every library when header klibs are on.
     header_klibs = ctx.attr.header_klibs
@@ -197,6 +204,22 @@ def _provider_test_impl(ctx):
         sorted([path.rpartition("/")[2] for path in libraries]),
         sorted([name for name in inputs if name.endswith(".klib")]),
     )
+
+    return analysistest.end(env)
+
+def _associates_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    # An associate is a dep of the library: a klib its compilation reads, and one of its closure.
+    info = analysistest.target_under_test(env)[KtKlibInfo]
+    asserts.equals(env, ["base_linux_arm64.klib"], _basenames(info.dep_klibs.to_list()))
+    asserts.equals(env, ["associates_linux_arm64.klib", "base_linux_arm64.klib"], _basenames(info.transitive_klibs.to_list()))
+
+    # The sources see its internal declarations: it is the friend, by the path of its -l argument.
+    tool = tool_arguments(single_action(env, "KotlinNativeKlibCompile").argv)
+    associate = [path for path in libraries(tool) if path.endswith("/base_linux_arm64.klib")]
+    asserts.equals(env, 1, len(associate), str(libraries(tool)))
+    asserts.equals(env, associate, [argument_after(tool, "-friend-modules")])
 
     return analysistest.end(env)
 
@@ -413,6 +436,7 @@ provider_test = analysistest.make(
     attrs = HEADER_KLIBS_ATTRS,
     config_settings = for_target("linux_arm64"),
 )
+associates_test = analysistest.make(_associates_test_impl, config_settings = for_target("linux_arm64"))
 provider_header_klibs_test = analysistest.make(
     _provider_test_impl,
     attrs = HEADER_KLIBS_ATTRS,
@@ -483,6 +507,12 @@ def native_library_test_suite(name):
             srcs = ["testdata/greeter.kt"],
             tags = ["manual"],
         )
+    kt_native_library(
+        name = "associates_linux_arm64",
+        srcs = ["testdata/greeter.kt"],
+        associates = [":base_linux_arm64"],
+        tags = ["manual"],
+    )
     kt_native_library(
         name = "exported_linux_arm64",
         srcs = ["testdata/greeter.kt"],
@@ -675,6 +705,11 @@ def native_library_test_suite(name):
         target_under_test = ":exporter_linux_arm64",
         target_compatible_with = not_on_windows(),
     )
+    associates_test(
+        name = "klib_associates_test",
+        target_under_test = ":associates_linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
 
     # With header klibs, a library also writes its header klib, unless its tag opts it out.
     klib_compile_header_klibs_test(
@@ -755,6 +790,7 @@ def native_library_test_suite(name):
             ":klib_compile_header_incompatible_test",
             ":klib_compile_header_test",
             ":klib_compile_inputs_test",
+            ":klib_associates_test",
             ":klib_empty_leaf_test",
             ":klib_exports_test",
             ":klib_file_in_two_fragments_test",

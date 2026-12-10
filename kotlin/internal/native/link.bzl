@@ -6,6 +6,12 @@ the output with -Xinclude, next to the full klibs of the deps. A link can also u
 its main content, so a binary can take its entry point from a dep, and a framework can consist of
 its exports alone.
 
+The test runner that konanc generates has the tests of the klibs the link includes, not those of
+the klibs it links. So a test rule also includes the klibs of its test_libraries, the libraries
+whose tests it runs, and links the klibs below them. It never reads the static cache of a klib it
+includes: konanc then takes the code of the klib from the cache, and the runner has none of its
+tests, without an error.
+
 With the build setting //kotlin/settings:experimental_native_static_caches, the link takes the code
 of the klibs of the deps from their static caches instead of compiling it (see cache.bzl). The
 caches are debug code, so a link with `-opt` in its link_opts does not use them, and neither does
@@ -24,11 +30,12 @@ targets also need the SDK of the local Xcode, which konanc finds with xcrun.
 """
 
 load("//src/main/starlark/core/plugin:providers.bzl", "KtCompilerPluginInfo")
-load(":cache.bzl", "STATIC_CACHE_INCOMPATIBLE_TAG", "collect_caches", "kt_native_cache_aspect")
+load(":cache.bzl", "STATIC_CACHE_INCOMPATIBLE_TAG", "collect_caches", "collect_dep_caches", "kt_native_cache_aspect")
 load(
     ":klib.bzl",
     "accepts_duplicate_unique_names",
     "cache_flavor_options",
+    "check_klib_deps",
     "collect_compile_klib_deps",
     "collect_klib_deps",
     "duplicate_declarations_level",
@@ -86,6 +93,19 @@ LINK_ATTRS = dict(TRANSITION_ATTRS, **{
         allow_files = [".kt"],
     ),
 })
+
+# The attribute of the rules that link a test runner.
+TEST_LIBRARY_ATTRS = {
+    "test_libraries": attr.label_list(
+        doc = """kt_native_library targets whose tests run with those of the srcs, e.g. a testonly library of test sources
+        that several tests run. The link includes their klibs, as it does the klib of the srcs, and links the libraries
+        below them: the tests of a library in `deps` or `associates` do not run. A test library cannot also be a library
+        below the deps, the associates or another test library. With static caches, the link compiles the test libraries
+        itself and reads the caches of the libraries below them.""",
+        providers = [KtKlibInfo],
+        aspects = [kt_native_cache_aspect],
+    ),
+}
 
 EXECUTABLE_ATTRS = {
     "data": attr.label_list(
@@ -161,10 +181,11 @@ def link_native(
         progress_message,
         extra_deps = [],
         friends = [],
+        test_libraries = [],
         export_klibs = depset(),
         extra_args = [],
         extra_outputs = [],
-        fragments = None,
+        extra_srcs = [],
         dsym = None):
     """Registers the actions of a linking rule: the compilation of its srcs, if any, and the link.
 
@@ -177,19 +198,20 @@ def link_native(
       extra_deps: more targets providing KtKlibInfo that the srcs compile against and the link
         links, e.g. the exports of a framework. Their attribute has kt_native_cache_aspect, like
         the deps.
+      test_libraries: the targets of the test_libraries of a test rule (TEST_LIBRARY_ATTRS), whose
+        klibs the link includes, next to the private klib, and whose own caches it does not read.
       friends: compile klibs (KtKlibInfo.compile_klib) of the deps whose internal declarations the
         srcs see.
       export_klibs: a depset of klib Files of the deps that a framework exports.
       extra_args: the konanc options of the rule for the link.
       extra_outputs: the Files the link writes next to `output` (see kt_native_link).
+      extra_srcs: the Kotlin sources of the rules that compile into the private klib with the
+        srcs, after them, e.g. the launcher of a test.
       dsym: the dSYM directory of a link that writes debug symbols, or None.
-      fragments: the K2 fragments the srcs refine, from collect_fragments of
-        //kotlin/internal/kmp:fragments.bzl, or None. Their sources compile into the private klib
-        with the srcs, which may then be empty.
 
     Returns:
-      The private klib the srcs compile into, or None when the rule has no srcs and no sources
-      of fragments.
+      The private klib the srcs compile into, or None when the rule has no srcs and no
+      `extra_srcs`.
     """
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
     if not tc.konan_deps.staged:
@@ -198,6 +220,20 @@ def link_native(
              (ctx.label, tc.konan_target, tc.konan_target))
 
     klib_deps = collect_klib_deps(tc.konan_target, ctx.attr.deps + extra_deps)
+    include_klibs = [library[KtKlibInfo].klib for library in test_libraries]
+    if test_libraries:
+        check_klib_deps(tc.konan_target, test_libraries)
+        klib_deps = depset(transitive = [klib_deps] + [library[KtKlibInfo].dep_klibs for library in test_libraries])
+
+        # konanc takes a klib with -Xinclude or with -l, not both, and the link reads the cache of
+        # a klib it links: the runner would have none of the tests of the library.
+        linked = klib_deps.to_list()
+        for library in test_libraries:
+            if library[KtKlibInfo].klib in linked:
+                fail(("%s: %s is one of the test_libraries, whose tests the link includes, and also a library " +
+                      "below the deps, the associates or another test library, which the link only links: its " +
+                      "tests would not run. Remove it from test_libraries and run its tests in a test of its " +
+                      "own, or remove the dependency on it") % (ctx.label, library.label))
     caches = None
     if link_reads_caches(ctx):
         incompatible_options = cache_flavor_options(extra_args + ctx.attr.link_opts)
@@ -207,20 +243,24 @@ def link_native(
                   "rule to compile its klibs without caches, or disable " +
                   "--@rules_kotlin//kotlin/settings:experimental_native_static_caches=false for the build.") %
                  (ctx.label, ", ".join(incompatible_options), STATIC_CACHE_INCOMPATIBLE_TAG))
-        caches = collect_caches(ctx.attr.deps + extra_deps, optimized = optimizes(ctx.attr.link_opts))
+        optimized = optimizes(ctx.attr.link_opts)
+        caches = depset(transitive = [
+            collect_caches(ctx.attr.deps + extra_deps, optimized = optimized),
+            collect_dep_caches(test_libraries, optimized = optimized),
+        ])
     main_klib = None
-    if fragments.srcs if fragments else ctx.files.srcs:
+    srcs = ctx.files.srcs + extra_srcs
+    if srcs:
         main_klib = ctx.actions.declare_file("_kt_native/%s.klib" % ctx.label.name)
         kt_native_compile(
             ctx,
             output = main_klib,
-            srcs = ctx.files.srcs,
+            srcs = srcs,
             klib_deps = collect_compile_klib_deps(tc.konan_target, ctx.attr.deps + extra_deps),
             module_name = native_module_name(ctx),
             plugins = ctx.attr.plugins,
             opts = ctx.attr.opts,
             friends = friends,
-            fragments = fragments,
             progress_message = "Compiling Kotlin/Native sources of %{label} (" + tc.konan_target + ")",
         )
     kt_native_link(
@@ -229,6 +269,7 @@ def link_native(
         output = output,
         klib_deps = klib_deps,
         main_klib = main_klib,
+        include_klibs = include_klibs,
         export_klibs = export_klibs,
         caches = caches,
         extra_args = extra_args,

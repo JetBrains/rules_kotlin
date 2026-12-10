@@ -183,8 +183,8 @@ This rule compiles and links Kotlin and Java sources into a .jar file.
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_test")
 
 kt_jvm_test(<a href="#kt_jvm_test-name">name</a>, <a href="#kt_jvm_test-deps">deps</a>, <a href="#kt_jvm_test-srcs">srcs</a>, <a href="#kt_jvm_test-data">data</a>, <a href="#kt_jvm_test-resources">resources</a>, <a href="#kt_jvm_test-associates">associates</a>, <a href="#kt_jvm_test-env">env</a>, <a href="#kt_jvm_test-env_inherit">env_inherit</a>, <a href="#kt_jvm_test-java_stub_template">java_stub_template</a>,
-            <a href="#kt_jvm_test-javac_opts">javac_opts</a>, <a href="#kt_jvm_test-jvm_flags">jvm_flags</a>, <a href="#kt_jvm_test-kmp_fragments">kmp_fragments</a>, <a href="#kt_jvm_test-kmp_opts">kmp_opts</a>, <a href="#kt_jvm_test-kotlinc_opts">kotlinc_opts</a>, <a href="#kt_jvm_test-main_class">main_class</a>, <a href="#kt_jvm_test-manifest_lines">manifest_lines</a>,
-            <a href="#kt_jvm_test-module_name">module_name</a>, <a href="#kt_jvm_test-plugins">plugins</a>, <a href="#kt_jvm_test-resource_jars">resource_jars</a>, <a href="#kt_jvm_test-resource_strip_prefix">resource_strip_prefix</a>, <a href="#kt_jvm_test-runtime_deps">runtime_deps</a>, <a href="#kt_jvm_test-test_class">test_class</a>)
+            <a href="#kt_jvm_test-javac_opts">javac_opts</a>, <a href="#kt_jvm_test-jvm_flags">jvm_flags</a>, <a href="#kt_jvm_test-kotlinc_opts">kotlinc_opts</a>, <a href="#kt_jvm_test-main_class">main_class</a>, <a href="#kt_jvm_test-manifest_lines">manifest_lines</a>, <a href="#kt_jvm_test-module_name">module_name</a>, <a href="#kt_jvm_test-plugins">plugins</a>,
+            <a href="#kt_jvm_test-resource_jars">resource_jars</a>, <a href="#kt_jvm_test-resource_strip_prefix">resource_strip_prefix</a>, <a href="#kt_jvm_test-runtime_deps">runtime_deps</a>, <a href="#kt_jvm_test-test_class">test_class</a>)
 </pre>
 
 Setup a simple kotlin_test.
@@ -209,8 +209,6 @@ Setup a simple kotlin_test.
 | <a id="kt_jvm_test-java_stub_template"></a>java_stub_template |  -   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `"@rules_kotlin//third_party:java_stub_template.txt"`  |
 | <a id="kt_jvm_test-javac_opts"></a>javac_opts |  Javac options to be used when compiling this target. These opts if provided will be used instead of the ones provided to the toolchain.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
 | <a id="kt_jvm_test-jvm_flags"></a>jvm_flags |  A list of flags to embed in the wrapper script generated for running this binary. Note: does not yet support make variable substitution.   | List of strings | optional |  `[]`  |
-| <a id="kt_jvm_test-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_test` that the srcs refine: the test sources of the groups above the platform in its hierarchy, e.g. `common`, and those the platform shares with other groups or platforms. `kt_multiplatform_test` sets it from the sources of each group and platform; it is not set by hand. The Kotlin sources of the fragments, and of the fragments they refine, compile with the srcs in one compilation (`-Xmulti-platform`), against the deps and the associates of the target, so the `actual` declarations of the srcs implement the `expect` ones of the fragments; the srcs are the leaf fragment, `jvm` or `android`. A target with fragments cannot have .srcjar sources, kapt or KSP, whose sources would belong to no fragment. Expect/actual classes are Beta in Kotlin: the rule passes `-Xexpect-actual-classes`, which acknowledges it.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
-| <a id="kt_jvm_test-kmp_opts"></a>kmp_opts |  The compiler options of a `kt_multiplatform_test` for this platform: its `opts` and the `opts_<qualifier>` of the groups, the platform and the aliases covering it, from `common` down. `kt_multiplatform_test` sets it; it is not set by hand. They are passed to kotlinc as written, after the options of the toolchain or of `kotlinc_opts`. An option cannot start with `--`.   | List of strings | optional |  `[]`  |
 | <a id="kt_jvm_test-kotlinc_opts"></a>kotlinc_opts |  Kotlinc options to be used when compiling this target. These opts if provided will be used instead of the ones provided to the toolchain.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
 | <a id="kt_jvm_test-main_class"></a>main_class |  -   | String | optional |  `"com.google.testing.junit.runner.BazelTestRunner"`  |
 | <a id="kt_jvm_test-manifest_lines"></a>manifest_lines |  Lines to add to the main section of the manifest of the output jar, each in the form `Name: value`. They follow the `Target-Label` and `Injecting-Rule-Kind` attributes the rules write. A line that repeats them, `Manifest-Version` or `Created-By` is rejected. As in the `deploy_manifest_lines` attribute of `java_binary`, `Multi-Release`, `Add-Exports` and `Add-Opens` lines are not copied as they are: singlejar merges them and writes them in its normalized form, and `Multi-Release` takes `true` or `false`. A target without `srcs` and `resources` (and, for a library, `kmp_fragments`) has no jar of its own and rejects the attribute.   | List of strings | optional |  `[]`  |
@@ -826,7 +824,7 @@ A swift_library then depends on `:Shared_import` and imports the module `Shared`
 <pre>
 load("@rules_kotlin//kotlin:native.bzl", "kt_native_library")
 
-kt_native_library(<a href="#kt_native_library-name">name</a>, <a href="#kt_native_library-deps">deps</a>, <a href="#kt_native_library-srcs">srcs</a>, <a href="#kt_native_library-exports">exports</a>, <a href="#kt_native_library-kmp_fragments">kmp_fragments</a>, <a href="#kt_native_library-module_name">module_name</a>, <a href="#kt_native_library-opts">opts</a>, <a href="#kt_native_library-plugins">plugins</a>)
+kt_native_library(<a href="#kt_native_library-name">name</a>, <a href="#kt_native_library-deps">deps</a>, <a href="#kt_native_library-srcs">srcs</a>, <a href="#kt_native_library-associates">associates</a>, <a href="#kt_native_library-exports">exports</a>, <a href="#kt_native_library-kmp_fragments">kmp_fragments</a>, <a href="#kt_native_library-module_name">module_name</a>, <a href="#kt_native_library-opts">opts</a>, <a href="#kt_native_library-plugins">plugins</a>)
 </pre>
 
 Compiles Kotlin sources into a Kotlin/Native klib, for the konan target of the build's platform.
@@ -855,6 +853,7 @@ depend on it, which the link then compiles. See "Static caches" in docs/kmp.md.
 | <a id="kt_native_library-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
 | <a id="kt_native_library-deps"></a>deps |  The klibs the sources compile against, e.g. kt_native_library targets. They are for the same konan target.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_library-srcs"></a>srcs |  Kotlin sources. Without any, the library compiles an empty klib and passes its exports on.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="kt_native_library-associates"></a>associates |  kt_native_library targets whose internal declarations the srcs see, e.g. the library that a library of tests is for. They are deps of the library too. The srcs compile against their header klibs when they write one (see the build setting experimental_native_header_klibs): a header klib keeps internal declarations.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_library-exports"></a>exports |  Klibs the sources compile against that the library also re-exports: its dependents compile against them as if they listed them in their own deps.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_library-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_library` that the srcs refine: the sources of the groups above the konan target in its hierarchy, e.g. `common`, `native` and `apple`, and those it shares with other groups or platforms. `kt_multiplatform_library` sets it from the sources of each group and platform; it is not set by hand. The Kotlin sources of the fragments, and of the fragments they refine, compile with the srcs in one compilation (`-Xmulti-platform`), against the deps, so the `actual` declarations of the srcs implement the `expect` ones of the fragments; the srcs are the leaf fragment, named after the konan target. Expect/actual classes are Beta in Kotlin: the rule passes `-Xexpect-actual-classes`, which acknowledges it.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_library-module_name"></a>module_name |  The Kotlin module name, which is the unique_name of the klib. By default it is derived from the label, as for the JVM rules.   | String | optional |  `""`  |
@@ -869,13 +868,14 @@ depend on it, which the link then compiles. See "Static caches" in docs/kmp.md.
 <pre>
 load("@rules_kotlin//kotlin:native.bzl", "kt_native_test")
 
-kt_native_test(<a href="#kt_native_test-name">name</a>, <a href="#kt_native_test-deps">deps</a>, <a href="#kt_native_test-srcs">srcs</a>, <a href="#kt_native_test-data">data</a>, <a href="#kt_native_test-associates">associates</a>, <a href="#kt_native_test-env">env</a>, <a href="#kt_native_test-env_inherit">env_inherit</a>, <a href="#kt_native_test-kmp_fragments">kmp_fragments</a>, <a href="#kt_native_test-link_opts">link_opts</a>,
-               <a href="#kt_native_test-module_name">module_name</a>, <a href="#kt_native_test-opts">opts</a>, <a href="#kt_native_test-plugins">plugins</a>)
+kt_native_test(<a href="#kt_native_test-name">name</a>, <a href="#kt_native_test-deps">deps</a>, <a href="#kt_native_test-srcs">srcs</a>, <a href="#kt_native_test-data">data</a>, <a href="#kt_native_test-associates">associates</a>, <a href="#kt_native_test-env">env</a>, <a href="#kt_native_test-env_inherit">env_inherit</a>, <a href="#kt_native_test-link_opts">link_opts</a>, <a href="#kt_native_test-module_name">module_name</a>, <a href="#kt_native_test-opts">opts</a>,
+               <a href="#kt_native_test-plugins">plugins</a>, <a href="#kt_native_test-test_libraries">test_libraries</a>)
 </pre>
 
-Links the tests of the srcs into a Kotlin/Native test runner, `<name>.kexe`, which `bazel test` runs.
+Links the tests of the srcs and of the test_libraries into a Kotlin/Native test runner, `<name>.kexe`, which `bazel test` runs.
 
-Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`. The link dependencies of the target
+Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`. They are those of the `srcs` and of
+the `kt_native_library` targets in `test_libraries`, not those of the `deps`. The link dependencies of the target
 must be staged: see kotlin_native.targets(...). `bazel test` runs the test on the exec host, so the test
 is for the konan target of that host, as it is by default. For another konan target, e.g. with
 `--platforms`, the test runner links but does not run on the host: set `target_compatible_with` on a
@@ -909,11 +909,11 @@ Bazel then fails it when it has a `shard_count`.
 | <a id="kt_native_test-associates"></a>associates |  kt_native_library targets whose internal declarations the srcs see. They are deps of the test too. The srcs compile against their header klibs when they write one (see the build setting experimental_native_header_klibs): a header klib keeps internal declarations.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_test-env"></a>env |  Environment variables to set when the test runs. The values are subject to `$(location)` expansion over the data, and to "Make variable" substitution.   | <a href="https://bazel.build/rules/lib/core/dict">Dictionary: String -> String</a> | optional |  `{}`  |
 | <a id="kt_native_test-env_inherit"></a>env_inherit |  Environment variables the test inherits from the environment `bazel test` runs in.   | List of strings | optional |  `[]`  |
-| <a id="kt_native_test-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_test` that the srcs refine: the test sources of the groups above the konan target in its hierarchy, e.g. `common`, `native` and `apple`, and those it shares with other groups or platforms. `kt_multiplatform_test` sets it from the sources of each group and platform; it is not set by hand. The Kotlin sources of the fragments, and of the fragments they refine, compile with the srcs in one compilation (`-Xmulti-platform`), against the deps and the associates, so the `actual` declarations of the srcs implement the `expect` ones of the fragments; the srcs are the leaf fragment, named after the konan target, and may be empty. The test runner runs the tests of the fragments too.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_test-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which are debug code, unless the build setting experimental_native_optimized_static_caches is on as well: it then takes the optimized code of each library from a cache of its own, and does not optimize across the libraries it takes from caches, so the binary is larger and can be slower than one of a link that compiles every klib. The caches are compiled with the options of the rules alone: an option that changes the code konanc generates reaches the code the link compiles, not the code of the caches. For an Apple `kt_native_binary` or `kt_native_test`, `link_opts = ["-g"]` also writes `<name>.kexe.dSYM` as a default output and runfile, with debug paths relative to the workspace. There is no dSYM for frameworks, XCTest libraries or Linux targets. With static caches, the dSYM covers only code compiled by the link, not cached libraries. Kotlin/Native links treat duplicate top-level declarations as errors by default; use the build setting experimental_native_duplicate_declarations or set `-Xwarning-level=IR_LINKER_WARNING:<level>` here to change that level. A link whose level is not `error` does not use static caches either: it compiles every klib itself, as in a build without them. So does a link with `-Xklib-duplicated-unique-name-strategy=<strategy>` here and a strategy other than `deny`, with which konanc accepts two klibs of one `unique_name`, e.g. two versions of a library, instead of failing. That option chooses no version: with `allow-first-with-warning` the link keeps one of the klibs for all its libraries, by an order konanc does not promise, and with `allow-all` or `allow-all-with-warning` it links them all.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_test-module_name"></a>module_name |  The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived from the label, as for the JVM rules.   | String | optional |  `""`  |
 | <a id="kt_native_test-opts"></a>opts |  More konanc options of the compilation of the srcs, e.g. `-opt-in=kotlin.ExperimentalStdlibApi`.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_test-plugins"></a>plugins |  Kotlin compiler plugins (kt_compiler_plugin) to run during the compilation of the srcs. The Kotlin/Native compiler loads them in the embeddable compiler dialect.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="kt_native_test-test_libraries"></a>test_libraries |  kt_native_library targets whose tests run with those of the srcs, e.g. a testonly library of test sources that several tests run. The link includes their klibs, as it does the klib of the srcs, and links the libraries below them: the tests of a library in `deps` or `associates` do not run. A test library cannot also be a library below the deps, the associates or another test library. With static caches, the link compiles the test libraries itself and reads the caches of the libraries below them.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 
 
 <a id="kt_native_xctest_library"></a>
@@ -923,13 +923,14 @@ Bazel then fails it when it has a `shard_count`.
 <pre>
 load("@rules_kotlin//kotlin:native.bzl", "kt_native_xctest_library")
 
-kt_native_xctest_library(<a href="#kt_native_xctest_library-name">name</a>, <a href="#kt_native_xctest_library-deps">deps</a>, <a href="#kt_native_xctest_library-srcs">srcs</a>, <a href="#kt_native_xctest_library-associates">associates</a>, <a href="#kt_native_xctest_library-kmp_fragments">kmp_fragments</a>, <a href="#kt_native_xctest_library-link_opts">link_opts</a>, <a href="#kt_native_xctest_library-module_name">module_name</a>, <a href="#kt_native_xctest_library-opts">opts</a>,
-                         <a href="#kt_native_xctest_library-plugins">plugins</a>)
+kt_native_xctest_library(<a href="#kt_native_xctest_library-name">name</a>, <a href="#kt_native_xctest_library-deps">deps</a>, <a href="#kt_native_xctest_library-srcs">srcs</a>, <a href="#kt_native_xctest_library-associates">associates</a>, <a href="#kt_native_xctest_library-link_opts">link_opts</a>, <a href="#kt_native_xctest_library-module_name">module_name</a>, <a href="#kt_native_xctest_library-opts">opts</a>, <a href="#kt_native_xctest_library-plugins">plugins</a>,
+                         <a href="#kt_native_xctest_library-test_libraries">test_libraries</a>)
 </pre>
 
-Links the tests of the srcs into a static library that the test bundle of an Apple platform runs.
+Links the tests of the srcs and of the test_libraries into a static library that the test bundle of an Apple platform runs.
 
-Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`, like those of `kt_native_test`, which runs the
+Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`, and are those of the `srcs` and of the
+`kt_native_library` targets in `test_libraries`, like those of `kt_native_test`, which runs the
 tests of the exec host; this rule is for the tests of a platform a test bundle runs on, e.g. the iOS simulator. It
 provides a `CcInfo` with the tests, the klibs of the deps, the Kotlin/Native runtime and an XCTest case,
 `KotlinNativeTests_<package>_<name>`, whose one test method runs the Kotlin tests in the process of the test and
@@ -989,11 +990,11 @@ of a bundle with Kotlin tests alone sets `collect_code_coverage = False`, or the
 | <a id="kt_native_xctest_library-deps"></a>deps |  The klibs to link, e.g. kt_native_library targets, which the srcs compile against. They are for the same konan target.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_xctest_library-srcs"></a>srcs |  Kotlin sources with the tests.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_xctest_library-associates"></a>associates |  kt_native_library targets whose internal declarations the srcs see. They are deps of the library too. The srcs compile against their header klibs when they write one (see the build setting experimental_native_header_klibs): a header klib keeps internal declarations.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
-| <a id="kt_native_xctest_library-kmp_fragments"></a>kmp_fragments |  The K2 fragments of a `kt_multiplatform_test` that the srcs refine, as for `kt_native_test`: `kt_multiplatform_test` sets it, it is not set by hand. The test bundle runs the tests of the fragments too.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="kt_native_xctest_library-link_opts"></a>link_opts |  More konanc options of the link, e.g. `-opt`. They follow the options of the rule. An argument of the linker itself is the value of the konanc option `-linker-option`: `["-linker-option", "-dead_strip"]`. With `-opt`, the link does not use static caches (see the build setting experimental_native_static_caches), which are debug code, unless the build setting experimental_native_optimized_static_caches is on as well: it then takes the optimized code of each library from a cache of its own, and does not optimize across the libraries it takes from caches, so the binary is larger and can be slower than one of a link that compiles every klib. The caches are compiled with the options of the rules alone: an option that changes the code konanc generates reaches the code the link compiles, not the code of the caches. For an Apple `kt_native_binary` or `kt_native_test`, `link_opts = ["-g"]` also writes `<name>.kexe.dSYM` as a default output and runfile, with debug paths relative to the workspace. There is no dSYM for frameworks, XCTest libraries or Linux targets. With static caches, the dSYM covers only code compiled by the link, not cached libraries. Kotlin/Native links treat duplicate top-level declarations as errors by default; use the build setting experimental_native_duplicate_declarations or set `-Xwarning-level=IR_LINKER_WARNING:<level>` here to change that level. A link whose level is not `error` does not use static caches either: it compiles every klib itself, as in a build without them. So does a link with `-Xklib-duplicated-unique-name-strategy=<strategy>` here and a strategy other than `deny`, with which konanc accepts two klibs of one `unique_name`, e.g. two versions of a library, instead of failing. That option chooses no version: with `allow-first-with-warning` the link keeps one of the klibs for all its libraries, by an order konanc does not promise, and with `allow-all` or `allow-all-with-warning` it links them all.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_xctest_library-module_name"></a>module_name |  The Kotlin module name of the srcs, the unique_name of the klib they compile into. By default it is derived from the label, as for the JVM rules.   | String | optional |  `""`  |
 | <a id="kt_native_xctest_library-opts"></a>opts |  More konanc options of the compilation of the srcs, e.g. `-opt-in=kotlin.ExperimentalStdlibApi`.   | List of strings | optional |  `[]`  |
 | <a id="kt_native_xctest_library-plugins"></a>plugins |  Kotlin compiler plugins (kt_compiler_plugin) to run during the compilation of the srcs. The Kotlin/Native compiler loads them in the embeddable compiler dialect.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="kt_native_xctest_library-test_libraries"></a>test_libraries |  kt_native_library targets whose tests run with those of the srcs, e.g. a testonly library of test sources that several tests run. The link includes their klibs, as it does the klib of the srcs, and links the libraries below them: the tests of a library in `deps` or `associates` do not run. A test library cannot also be a library below the deps, the associates or another test library. With static caches, the link compiles the test libraries itself and reads the caches of the libraries below them.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 
 
 <a id="KtKlibInfo"></a>
@@ -1003,7 +1004,7 @@ of a bundle with Kotlin tests alone sets `collect_code_coverage = False`, or the
 <pre>
 load("@rules_kotlin//kotlin:native.bzl", "KtKlibInfo")
 
-KtKlibInfo(<a href="#KtKlibInfo-compile_klib">compile_klib</a>, <a href="#KtKlibInfo-exported_klibs">exported_klibs</a>, <a href="#KtKlibInfo-klib">klib</a>, <a href="#KtKlibInfo-konan_target">konan_target</a>, <a href="#KtKlibInfo-transitive_compile_klibs">transitive_compile_klibs</a>,
+KtKlibInfo(<a href="#KtKlibInfo-compile_klib">compile_klib</a>, <a href="#KtKlibInfo-dep_klibs">dep_klibs</a>, <a href="#KtKlibInfo-exported_klibs">exported_klibs</a>, <a href="#KtKlibInfo-klib">klib</a>, <a href="#KtKlibInfo-konan_target">konan_target</a>, <a href="#KtKlibInfo-transitive_compile_klibs">transitive_compile_klibs</a>,
            <a href="#KtKlibInfo-transitive_klibs">transitive_klibs</a>)
 </pre>
 
@@ -1014,11 +1015,12 @@ A Kotlin/Native library compiled to a .klib, for one konan target.
 | Name  | Description |
 | :------------- | :------------- |
 | <a id="KtKlibInfo-compile_klib"></a>compile_klib |  (File) The klib dependents compile against: the header klib of the target, its declarations without function bodies, when it writes one (see the build setting experimental_native_header_klibs), else `klib`.    |
+| <a id="KtKlibInfo-dep_klibs"></a>dep_klibs |  (depset[File]) The klibs of the target's deps, exports and associates, transitively: the full klibs below it, without its own klib.    |
 | <a id="KtKlibInfo-exported_klibs"></a>exported_klibs |  (depset[File]) The klibs this target re-exports to its dependents: its exports and theirs.    |
 | <a id="KtKlibInfo-klib"></a>klib |  (File) The .klib this target produces.    |
 | <a id="KtKlibInfo-konan_target"></a>konan_target |  (str) The konan target the klib is compiled for, e.g. linux_x64.    |
-| <a id="KtKlibInfo-transitive_compile_klibs"></a>transitive_compile_klibs |  (depset[File]) The compile_klib of the target and those of its deps and exports, transitively: what a compilation against it reads.    |
-| <a id="KtKlibInfo-transitive_klibs"></a>transitive_klibs |  (depset[File]) The klib and the klibs of its deps and exports, transitively: the full klibs, which a link of it reads.    |
+| <a id="KtKlibInfo-transitive_compile_klibs"></a>transitive_compile_klibs |  (depset[File]) The compile_klib of the target and those of its deps, exports and associates, transitively: what a compilation against it reads.    |
+| <a id="KtKlibInfo-transitive_klibs"></a>transitive_klibs |  (depset[File]) The klib and the klibs of its deps, exports and associates, transitively: the full klibs, which a link of it reads.    |
 
 
 <!-- Generated with Stardoc: http://skydoc.bazel.build -->
@@ -1213,7 +1215,7 @@ kt_multiplatform_test(<a href="#kt_multiplatform_test-name">name</a>, <a href="#
                       <a href="#kt_multiplatform_test-android">android</a>, <a href="#kt_multiplatform_test-native">native</a>, <a href="#kt_multiplatform_test-ios">ios</a>, <a href="#kt_multiplatform_test-ios_test_rule">ios_test_rule</a>, <a href="#kt_multiplatform_test-visibility">visibility</a>, <a href="#kt_multiplatform_test-tags">tags</a>, <a href="#kt_multiplatform_test-kwargs">**kwargs</a>)
 </pre>
 
-Declares the tests of a Kotlin Multiplatform library: a test per platform, the test fragments they share, `<name>.fragments` and a test_suite.
+Declares the tests of a Kotlin Multiplatform library: a testonly library of the test sources, a test per platform that runs it, and a test_suite.
 
 Experimental. The test sources are declared as the sources of `kt_multiplatform_library` are:
 `platforms` lists the platforms to test, `srcs`, `deps`, `plugins`, `opts` and `resources` are
@@ -1225,29 +1227,38 @@ last, and the `resources` are those of the JVM and of the Android test: the nati
 its files as `data` in `native`, and the iOS test as `resources` in `ios`, an attribute of
 `ios_test_rule`.
 
-The test sources of a group or an alias are a K2 fragment of the tests of its platforms, named
-after it, so a common test can use an `expect` helper that each platform implements with
-`actual`. Running `<name>.fragments` prints the derived test fragments. The platforms and the
-aliases are those of the test, not of the library: they may be fewer, and the test may declare
-aliases of its own. A test of a single platform whose sources are all in one list, e.g.
-`srcs`, compiles them as the sources of that platform, without fragments and so without the
-restrictions of `kmp_fragments`, whatever the platforms of the library: `expect` and `actual`
-declarations need sources in a second list.
+The macro compiles nothing itself. It declares `<name>_lib`, a testonly
+`kt_multiplatform_library` of these lists, and a test per platform that has no sources and
+runs the library of its platform, `<name>_lib_jvm`, `<name>_lib_android` or
+`<name>_lib_native`. A test with another runner, e.g. one of JUnit 5, is the same library with
+other tests, declared without the macro: see "Writing a custom test runner" in docs/kmp.md.
 
-The test of a platform is a `kt_jvm_test`, a `kt_android_local_test` or a `kt_native_test`
-whose `associates` are the library of that platform, `<library>_jvm`, `<library>_android` or
-`<library>_native`: every test fragment sees the `internal` declarations of the whole library
-of the platform, and the library is a dep of the test. The other deps of the tests are their
-own lists: a test does not inherit the deps of the library that the library does not export.
-A platform of the test that the library does not list is a missing `<library>_<platform>`
-target, or, for a konan target, a native test that is skipped as incompatible.
+The test sources of a group or an alias are a K2 fragment of the test library of its
+platforms, named after it, so a common test can use an `expect` helper that each platform
+implements with `actual`. Running `<name>_lib.fragments` prints the derived test fragments.
+The platforms and the aliases are those of the test, not of the library under test: they may
+be fewer, and the test may declare aliases of its own. A test of a single platform whose
+sources are all in one list, e.g. `srcs`, compiles them as the sources of that platform,
+without fragments and so without the restrictions of `kmp_fragments`, whatever the platforms
+of the library: `expect` and `actual` declarations need sources in a second list.
+
+The test of a platform is a `kt_jvm_test` or a `kt_android_local_test` whose `runtime_deps`
+start with the test library of the platform, or a `kt_native_test` whose `test_libraries` are
+that library. Its `associates` are the library of the platform under test, `<library>_jvm`,
+`<library>_android` or `<library>_native`: every test fragment sees the `internal`
+declarations of the whole library of the platform, and the library is a dep of the test
+library. The other deps are the lists of the macro: a test does not inherit the deps of the
+library that the library does not export. A platform of the test that the library does not
+list is a missing `<library>_<platform>` target, or, for a konan target, a native test that
+is skipped as incompatible.
 
 The iOS targets have a test of their own, as a `kt_native_test` runs on the exec host: the
-macro links their tests into `<name>_ios_lib`, a `kt_native_xctest_library` whose `associates`
-are `<library>_native`, and declares `<name>_ios` with `ios_test_rule`, which takes the library
-in `deps`, bundles it and runs it, e.g. in the iOS simulator. The `deps` of `ios` follow the
-library in the `deps` of the test: they are the other libraries the test bundle links, e.g.
-the `objc_library` or the Swift package of an SDK that a klib of the tests refers to, as
+macro links the tests of `<name>_lib_native` into `<name>_ios_lib`, a
+`kt_native_xctest_library` whose `test_libraries` are that library, and declares `<name>_ios`
+with `ios_test_rule`, which takes `<name>_ios_lib` in `deps`, bundles it and runs it, e.g. in
+the iOS simulator. The `deps` of `ios` follow the library in the `deps` of the test: they are
+the other libraries the test bundle links, e.g. the `objc_library` or the Swift package of an
+SDK that a klib of the tests refers to, as
 `ios = dict(minimum_os_version = "15.0", deps = [...], linkopts = ["-ObjC"])`. rules_kotlin
 does not depend on rules_apple, so the caller loads its `ios_unit_test` and passes it:
 
@@ -1267,22 +1278,31 @@ kt_multiplatform_test(
 ```
 
 The tests of the JVM and of Android use JUnit 4, e.g. through `kotlin-test-junit`, and run
-every public class of their own jar that has a method annotated with `@Test` (or is annotated
-with `@RunWith`); a jar without any fails the test. Setting `test_class` in `jvm` or `android`,
-or a `main_class` other than the test runner of Bazel, runs that instead. The native test runs
-like any `kt_native_test`: `bazel test` runs it for the konan target of the exec host, and it
-is incompatible with the platforms of the konan targets that `platforms` does not list. The
-test bundle of the iOS test builds for the iOS platform its rule picks, whatever the platform
-of the build: with rules_apple, the first of `--ios_multi_cpus`, by default the arm64
-simulator on an arm64 Mac and the x86_64 simulator elsewhere. `<name>_ios_lib` is incompatible
-with the platforms of the iOS targets that `platforms` does not list, and the test with it:
-the test is skipped where the rule picks the x86_64 simulator, which is no konan target, and
-with `ios_arm64` alone, which is the device, in a default build. The test itself is a target
-of the platform of the build, and is skipped on a host that does not build its iOS targets,
-e.g. Linux. `bazel test <name>` runs, with no platform flag, the tests of every platform that
-the host can run.
+every public class of the jar of their test library that has a method annotated with `@Test`
+(or is annotated with `@RunWith`); a jar without any fails the test. Setting `test_class` in
+`jvm` or `android`, or a `main_class` other than the test runner of Bazel, runs that instead.
+The native test runs like any `kt_native_test`: `bazel test` runs it for the konan target of
+the exec host, and it is incompatible with the platforms of the konan targets that `platforms`
+does not list. The test bundle of the iOS test builds for the iOS platform its rule picks,
+whatever the platform of the build: with rules_apple, the first of `--ios_multi_cpus`, by
+default the arm64 simulator on an arm64 Mac and the x86_64 simulator elsewhere.
+`<name>_ios_lib` is incompatible with the platforms of the iOS targets that `platforms` does
+not list, and the test with it: the test is skipped where the rule picks the x86_64 simulator,
+which is no konan target, and with `ios_arm64` alone, which is the device, in a default build.
+The test itself is a target of the platform of the build, and is skipped on a host that does
+not build its iOS targets, e.g. Linux. `bazel test <name>` runs, with no platform flag, the
+tests of every platform that the host can run.
 
-The attributes of a Bazel test are keyword arguments of the macro, and those of every test:
+The attributes of `jvm`, `android` and `native` are those of the test of the platform, except
+those of the compilation, `kotlinc_opts`, `javac_opts`, `module_name` and
+`resource_strip_prefix`, which are attributes of its test library.
+
+The attributes of a Bazel test are keyword arguments of the macro, and those of every test,
+not of the test library: `size`, `timeout`, `flaky`, `local`, `args`, `data`, `env`,
+`env_inherit`, `shard_count`, and `target_compatible_with`, which is for the platform of the
+build, while the native test library also builds for the iOS platform of a test bundle. The
+other keyword arguments that are no list of the macro, e.g. `features`, are attributes of
+every target.
 - `env` and `env_inherit` set the environment of the process of the JVM, the Android, the
   native and the iOS test; in the first three, the values of `env` take `$(location ...)` of
   the `data`, and the iOS test expands them as its rule does;
@@ -1318,20 +1338,20 @@ declares no native test, and fails when `native` sets an attribute other than `l
 | :------------- | :------------- | :------------- |
 | <a id="kt_multiplatform_test-name"></a>name |  the name of the test_suite, and the prefix of the names of the other targets.   |  none |
 | <a id="kt_multiplatform_test-library"></a>library |  the label of the `kt_multiplatform_library` under test, the one of its alias.   |  none |
-| <a id="kt_multiplatform_test-platforms"></a>platforms |  the platforms to test, in any order, among those of the library, e.g. `["jvm", "macos_arm64", "linux_x64"]`. The macro declares `<name>_jvm` for `jvm`, `<name>_android` for `android`, `<name>_ios` and `<name>_ios_lib` for the iOS targets and `<name>_native` for the other konan targets.   |  `None` |
+| <a id="kt_multiplatform_test-platforms"></a>platforms |  the platforms to test, in any order, among those of the library, e.g. `["jvm", "macos_arm64", "linux_x64"]`. The macro declares `<name>_jvm` for `jvm`, `<name>_android` for `android`, `<name>_ios` and `<name>_ios_lib` for the iOS targets and `<name>_native` for the other konan targets, and the test library of each, `<name>_lib_jvm`, `<name>_lib_android` and, for every konan target, `<name>_lib_native`.   |  `None` |
 | <a id="kt_multiplatform_test-aliases"></a>aliases |  the sets of platforms that the hierarchy has no group for, a dict of the name of each to its platforms, as in `kt_multiplatform_library`.   |  `{}` |
 | <a id="kt_multiplatform_test-srcs"></a>srcs |  the test sources of every platform, a list of labels, e.g. those of Gradle's `commonTest`. Those of only some platforms are the srcs of a group, a platform or an alias, e.g. `srcs_jvm` for `jvmTest`.   |  `[]` |
-| <a id="kt_multiplatform_test-deps"></a>deps |  the deps of the test of every platform, a list of labels, each of which resolves for every platform. Those of only some platforms are the deps of a group, a platform or an alias, e.g. `deps_jvm` for `kotlin-test-junit`.   |  `[]` |
+| <a id="kt_multiplatform_test-deps"></a>deps |  the deps of the test library of every platform, a list of labels, each of which resolves for every platform. Those of only some platforms are the deps of a group, a platform or an alias, e.g. `deps_jvm` for `kotlin-test-junit`.   |  `[]` |
 | <a id="kt_multiplatform_test-plugins"></a>plugins |  the Kotlin compiler plugins of every platform, a list of kt_compiler_plugin targets.   |  `[]` |
-| <a id="kt_multiplatform_test-opts"></a>opts |  the compiler options of the test of every platform, a list of strings that kotlinc and konanc both take, e.g. `["-opt-in=kotlin.ExperimentalStdlibApi"]`. Those of only some platforms are the opts of a group, a platform or an alias, e.g. `opts_native`, which `<name>_native` and `<name>_ios_lib` get, or `opts_ios`, which `<name>_ios_lib` gets.   |  `[]` |
-| <a id="kt_multiplatform_test-resources"></a>resources |  the resources of the JVM and of the Android test, a list of labels of files, on the classpath of both. Those of one of them are `resources_jvm` or `resources_android`.   |  `[]` |
-| <a id="kt_multiplatform_test-jvm"></a>jvm |  the other attributes of the kt_jvm_test `<name>_jvm`, e.g. `dict(jvm_flags = [...])`; its srcs, deps, plugins, opts and resources are `srcs_jvm`, `deps_jvm`, `plugins_jvm`, `opts_jvm` and `resources_jvm`.   |  `None` |
-| <a id="kt_multiplatform_test-android"></a>android |  the other attributes of the kt_android_local_test `<name>_android`, e.g. `dict(manifest = "AndroidManifest.xml")`.   |  `None` |
-| <a id="kt_multiplatform_test-native"></a>native |  the other attributes of the kt_native_test `<name>_native`, e.g. `dict(data = ["fixtures/greeting.txt"])`, for each of its konan targets. Those of the link, `link_opts` and `module_name`, are also attributes of `<name>_ios_lib`; the others, e.g. `data` or `args`, are of the native test alone, and an error when `platforms` lists no konan target other than those of iOS.   |  `None` |
+| <a id="kt_multiplatform_test-opts"></a>opts |  the compiler options of the test library of every platform, a list of strings that kotlinc and konanc both take, e.g. `["-opt-in=kotlin.ExperimentalStdlibApi"]`. Those of only some platforms are the opts of a group, a platform or an alias, e.g. `opts_native` or `opts_ios`, which `<name>_lib_native` gets for the konan targets they cover.   |  `[]` |
+| <a id="kt_multiplatform_test-resources"></a>resources |  the resources of the JVM and of the Android test library, a list of labels of files, on the classpath of both tests. Those of one of them are `resources_jvm` or `resources_android`.   |  `[]` |
+| <a id="kt_multiplatform_test-jvm"></a>jvm |  the other attributes of the kt_jvm_test `<name>_jvm`, e.g. `dict(jvm_flags = [...])`, and those of the compilation of `<name>_lib_jvm`, e.g. `dict(kotlinc_opts = ...)`; the srcs, deps, plugins, opts and resources of that library are `srcs_jvm`, `deps_jvm`, `plugins_jvm`, `opts_jvm` and `resources_jvm`.   |  `None` |
+| <a id="kt_multiplatform_test-android"></a>android |  the other attributes of the kt_android_local_test `<name>_android`, e.g. `dict(manifest = "AndroidManifest.xml")`, and those of the compilation of `<name>_lib_android`.   |  `None` |
+| <a id="kt_multiplatform_test-native"></a>native |  the other attributes of the kt_native_test `<name>_native`, e.g. `dict(data = ["fixtures/greeting.txt"])`, for each of its konan targets. `link_opts` is also an attribute of `<name>_ios_lib`, and `module_name` is that of `<name>_lib_native`; the others, e.g. `data` or `args`, are of the native test alone, and an error when `platforms` lists no konan target other than those of iOS.   |  `None` |
 | <a id="kt_multiplatform_test-ios"></a>ios |  the other attributes of the test `<name>_ios`, those of `ios_test_rule`, e.g. `dict(minimum_os_version = "15.0", runner = ...)`. `minimum_os_version` is required with iOS targets. Its `resources` are the files of the test bundle, an attribute of the rule and no list of the macro. Its `deps` are the other libraries that the test bundle links, after `<name>_ios_lib`: targets with a `CcInfo`, e.g. an `objc_library` or a `swift_library`, a list of labels that may be or end with a select(); the deps of the Kotlin tests are `deps_ios`. The macro sets `collect_code_coverage` to False unless `ios` sets it: Kotlin/Native code is not instrumented, and the runner of rules_apple fails a test of `bazel coverage` whose process wrote no profile. A test with `deps` to cover sets it to True, in a build with `--experimental_use_llvm_covmap`: without that flag, a coverage build compiles the Objective-C sources of any target for the gcov format, whose runtime a test bundle does not link.   |  `None` |
 | <a id="kt_multiplatform_test-ios_test_rule"></a>ios_test_rule |  the rule that bundles and runs the tests of the iOS targets: the `ios_unit_test` of rules_apple, loaded from `@rules_apple//apple:ios.bzl`, or a macro that takes its `name`, `deps`, `minimum_os_version`, `collect_code_coverage` and the attributes of a test. Its `deps` are `<name>_ios_lib` and then the `deps` of `ios`. It is required with iOS targets, and unused without.   |  `None` |
-| <a id="kt_multiplatform_test-visibility"></a>visibility |  the visibility of the tests, of `<name>.fragments` and of the test_suite; the fragments are private.   |  `None` |
+| <a id="kt_multiplatform_test-visibility"></a>visibility |  the visibility of the test library, of the tests and of the test_suite; the fragments are private.   |  `None` |
 | <a id="kt_multiplatform_test-tags"></a>tags |  the tags of the targets.   |  `[]` |
-| <a id="kt_multiplatform_test-kwargs"></a>kwargs |  the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`: `<attr>` is `srcs`, `deps`, `plugins`, `opts` or `resources`. Each is a list of labels, or of strings for `opts`; the deps, plugins, opts and resources of `jvm` and `android` may also be or end with a select(). The other keyword arguments are attributes of every test, e.g. `size`, `timeout`, `env` or `target_compatible_with`; `shard_count` is not one of the iOS test.   |  none |
+| <a id="kt_multiplatform_test-kwargs"></a>kwargs |  the lists of the groups, the platforms and the aliases, `<attr>_<qualifier>`: `<attr>` is `srcs`, `deps`, `plugins`, `opts` or `resources`. Each is a list of labels, or of strings for `opts`; the deps, plugins, opts and resources of `jvm` and `android` may also be or end with a select(). The other keyword arguments are attributes of every test, e.g. `size`, `timeout`, `env` or `target_compatible_with`; `shard_count` is not one of the iOS test. Those that are not of a test alone, e.g. `features`, are attributes of the test library too.   |  none |
 
 

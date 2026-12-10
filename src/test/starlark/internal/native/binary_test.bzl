@@ -7,9 +7,6 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_java//java:defs.bzl", "java_library")
 load("//kotlin:core.bzl", "kt_compiler_plugin")
 load("//kotlin:native.bzl", "kt_native_binary", "kt_native_library", "kt_native_test")
-
-# buildifier: disable=bzl-visibility
-load("//kotlin/internal/kmp:fragment.bzl", "kt_kmp_fragment")
 load(
     ":common.bzl",
     "AIRPLANE_MODE",
@@ -215,51 +212,44 @@ def _test_link_test_impl(ctx):
     asserts.equals(env, "app_test_linux_arm64.kexe", binary.basename)
     asserts.equals(env, binary, analysistest.target_under_test(env)[DefaultInfo].files_to_run.executable)
 
-    # A test without kmp_fragments compiles no fragments.
+    # A test compiles no fragments: those of a multiplatform test are in its test library.
     asserts.false(env, "-Xmulti-platform" in compile_tool, str(compile_tool))
     asserts.equals(env, [], prefixed(compile_tool, "-Xfragment"))
 
     return analysistest.end(env)
 
-def _test_fragments_test_impl(ctx):
+def _test_library_link_test_impl(ctx):
     env = analysistest.begin(ctx)
 
-    # The sources of the fragments compile into the private klib with the srcs, the leaf, named
-    # after the konan target, which may be empty: the fragments, each after those it refines, the
-    # leaf last. The launcher of the rules is the last source of the leaf.
+    # The private klib has the srcs of the test, if any, and the launcher.
     compile = single_action(env, "KotlinNativeKlibCompile")
-    compile_tool = tool_arguments(compile.argv)
-    fragment_sources = [
-        (fragment, PACKAGE + "/testdata/" + source)
-        for fragment in ctx.attr.fragments
-        for source in ctx.attr.fragment_sources.get(fragment, [])
-    ] + [(ctx.attr.fragments[-1], _TEST_LAUNCHER)]
-    asserts.equals(env, [source for _, source in fragment_sources], launcher_values(compile.argv, "--source"))
-    asserts.true(env, "-Xmulti-platform" in compile_tool, str(compile_tool))
-    asserts.equals(env, [",".join(ctx.attr.fragments)], prefixed(compile_tool, "-Xfragments="))
     asserts.equals(
         env,
-        ["%s:%s" % (fragment, source) for fragment, source in fragment_sources],
-        prefixed(compile_tool, "-Xfragment-sources="),
+        [PACKAGE + "/testdata/" + source for source in ctx.attr.sources] + [_TEST_LAUNCHER],
+        launcher_values(compile.argv, "--source"),
     )
-    asserts.equals(env, ctx.attr.refines, prefixed(compile_tool, "-Xfragment-refines="))
-    inputs = [f.path for f in compile.inputs.to_list()]
-    for _, source in fragment_sources:
-        asserts.true(env, source in inputs, "%s should be an input" % source)
 
-    # The fragments see the internals of the associate, as the srcs do.
-    associate = [path for path in libraries(compile_tool) if path.endswith("/link_app_linux_arm64.klib")]
-    asserts.equals(env, associate, [argument_after(compile_tool, "-friend-modules")])
+    # The link includes the private klib and then the klib of the test library: the generated
+    # runner has the tests of the klibs the link includes. It links the klibs below the test
+    # library, the associate of that library among them, and the test library with -l would be a
+    # second klib of its unique_name.
+    tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
+    asserts.equals(
+        env,
+        [analysistest.target_under_test(env).label.name + ".klib", "test_library_linux_arm64.klib"],
+        [path.rpartition("/")[2] for path in prefixed(tool, "-Xinclude=")],
+    )
+    asserts.equals(env, ["link_app_linux_arm64.klib", "link_greeter_linux_arm64.klib"], _basenames(libraries(tool)))
+    asserts.true(env, "-generate-test-runner" in tool, str(tool))
+    asserts.equals(env, _TEST_LAUNCHER_MAIN, argument_after(tool, "-e"))
 
-    # The link includes the private klib, whose tests the generated runner runs, and gets no
-    # fragment flag.
-    main_klib = compile.outputs.to_list()[0]
-    link_tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
-    asserts.equals(env, ["__EXECROOT__/" + main_klib.path], prefixed(link_tool, "-Xinclude="))
-    asserts.true(env, "-generate-test-runner" in link_tool, str(link_tool))
-    asserts.equals(env, _TEST_LAUNCHER_MAIN, argument_after(link_tool, "-e"))
-    asserts.false(env, "-Xmulti-platform" in link_tool, str(link_tool))
-    asserts.equals(env, [], prefixed(link_tool, "-Xfragment"))
+    return analysistest.end(env)
+
+def _test_library_twice_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    asserts.expect_failure(env, "test_library_linux_arm64 is one of the test_libraries, whose tests the link includes, and also a library below the deps, the associates or another test library")
+    asserts.expect_failure(env, "Remove it from test_libraries and run its tests in a test of its own, or remove the dependency on it")
 
     return analysistest.end(env)
 
@@ -370,7 +360,7 @@ def _test_env_test_impl(ctx):
 def _test_without_srcs_test_impl(ctx):
     env = analysistest.begin(ctx)
 
-    asserts.expect_failure(env, "kt_native_test has no sources, in its srcs or its kmp_fragments; its test runner only runs the tests of its own sources")
+    asserts.expect_failure(env, "kt_native_test has no sources and no test_libraries; its test runner runs the tests of its own sources and of its test_libraries, not those of its deps")
 
     return analysistest.end(env)
 
@@ -393,17 +383,15 @@ test_link_header_klibs_test = analysistest.make(
     attrs = HEADER_KLIBS_ATTRS,
     config_settings = with_header_klibs(for_target("linux_arm64")),
 )
-test_fragments_test = analysistest.make(
-    _test_fragments_test_impl,
-    attrs = {
-        # The basenames of the sources of each fragment, in testdata.
-        "fragment_sources": attr.string_list_dict(),
-        # The fragment names, each after those it refines, the leaf last.
-        "fragments": attr.string_list(),
-        # The refinements, <fragment>:<refined fragment>, in the order of the flags.
-        "refines": attr.string_list(),
-    },
+test_library_link_test = analysistest.make(
+    _test_library_link_test_impl,
+    attrs = {"sources": attr.string_list(doc = "the basenames of the srcs of the test, in testdata")},
     config_settings = for_target("linux_arm64"),
+)
+test_library_twice_test = analysistest.make(
+    _test_library_twice_test_impl,
+    config_settings = for_target("linux_arm64"),
+    expect_failure = True,
 )
 test_for_another_target_test = analysistest.make(
     _test_for_another_target_test_impl,
@@ -522,6 +510,42 @@ def native_binary_test_suite(name):
         associates = [":link_app_linux_arm64"],
         tags = ["manual"],
     )
+
+    # Tests of a library of tests of app: one without sources, one with tests of its own, and one
+    # that also depends on the test library, through a library above it.
+    kt_native_library(
+        name = "test_library_linux_arm64",
+        testonly = True,
+        srcs = ["testdata/greeter.kt"],
+        associates = [":link_app_linux_arm64"],
+        tags = ["manual"],
+    )
+    kt_native_library(
+        name = "above_test_library_linux_arm64",
+        testonly = True,
+        srcs = ["testdata/common.kt"],
+        tags = ["manual"],
+        deps = [":test_library_linux_arm64"],
+    )
+    kt_native_test(
+        name = "test_library_runner_linux_arm64",
+        tags = ["manual"],
+        test_libraries = [":test_library_linux_arm64"],
+    )
+    kt_native_test(
+        name = "test_library_and_srcs_runner_linux_arm64",
+        srcs = ["testdata/actual.kt"],
+        tags = ["manual"],
+        test_libraries = [":test_library_linux_arm64"],
+    )
+    kt_native_test(
+        name = "test_library_twice_runner_linux_arm64",
+        tags = ["manual"],
+        test_libraries = [
+            ":above_test_library_linux_arm64",
+            ":test_library_linux_arm64",
+        ],
+    )
     kt_native_test(
         name = "test_ios_simulator_arm64",
         srcs = ["testdata/greeter.kt"],
@@ -568,55 +592,6 @@ def native_binary_test_suite(name):
         tags = ["manual"],
     )
 
-    # Tests of app whose test sources are fragments: one with srcs of its own, one whose leaf is
-    # empty, and one whose fragments have no source either.
-    kt_kmp_fragment(
-        name = "test_common_fragment",
-        testonly = True,
-        srcs = ["testdata/common.kt"],
-        fragment_name = "common",
-        platforms = [
-            "jvm",
-            "linux_arm64",
-        ],
-        tags = ["manual"],
-    )
-    kt_kmp_fragment(
-        name = "test_native_fragment",
-        testonly = True,
-        srcs = ["testdata/actual.kt"],
-        fragment_name = "native",
-        platforms = ["linux_arm64"],
-        refines = [":test_common_fragment"],
-        tags = ["manual"],
-    )
-    kt_kmp_fragment(
-        name = "test_empty_fragment",
-        testonly = True,
-        fragment_name = "common",
-        platforms = ["linux_arm64"],
-        tags = ["manual"],
-    )
-    kt_native_test(
-        name = "fragments_test_linux_arm64",
-        srcs = ["testdata/actual.kt"],
-        associates = [":link_app_linux_arm64"],
-        kmp_fragments = [":test_common_fragment"],
-        tags = ["manual"],
-    )
-    kt_native_test(
-        name = "fragments_only_test_linux_arm64",
-        associates = [":link_app_linux_arm64"],
-        kmp_fragments = [":test_native_fragment"],
-        tags = ["manual"],
-    )
-    kt_native_test(
-        name = "empty_fragments_test_linux_arm64",
-        associates = [":link_app_linux_arm64"],
-        kmp_fragments = [":test_empty_fragment"],
-        tags = ["manual"],
-    )
-
     link_test(
         name = "link_inputs_test",
         target_under_test = ":hello_linux_arm64",
@@ -640,6 +615,22 @@ def native_binary_test_suite(name):
     test_link_test(
         name = "test_link_test",
         target_under_test = ":app_test_linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+    test_library_link_test(
+        name = "test_library_link_test",
+        target_under_test = ":test_library_runner_linux_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+    test_library_link_test(
+        name = "test_library_and_srcs_link_test",
+        target_under_test = ":test_library_and_srcs_runner_linux_arm64",
+        sources = ["actual.kt"],
+        target_compatible_with = not_on_windows(),
+    )
+    test_library_twice_test(
+        name = "test_library_twice_fails_test",
+        target_under_test = ":test_library_twice_runner_linux_arm64",
         target_compatible_with = not_on_windows(),
     )
 
@@ -711,43 +702,6 @@ def native_binary_test_suite(name):
         target_under_test = ":no_srcs_test_linux_arm64",
         target_compatible_with = not_on_windows(),
     )
-    test_without_srcs_test(
-        name = "test_without_fragment_sources_fails_test",
-        target_under_test = ":empty_fragments_test_linux_arm64",
-        target_compatible_with = not_on_windows(),
-    )
-    test_fragments_test(
-        name = "test_fragments_test",
-        target_under_test = ":fragments_test_linux_arm64",
-        fragment_sources = {
-            "common": ["common.kt"],
-            "linux_arm64": ["actual.kt"],
-        },
-        fragments = [
-            "common",
-            "linux_arm64",
-        ],
-        refines = ["linux_arm64:common"],
-        target_compatible_with = not_on_windows(),
-    )
-    test_fragments_test(
-        name = "test_fragments_only_test",
-        target_under_test = ":fragments_only_test_linux_arm64",
-        fragment_sources = {
-            "common": ["common.kt"],
-            "native": ["actual.kt"],
-        },
-        fragments = [
-            "common",
-            "native",
-            "linux_arm64",
-        ],
-        refines = [
-            "native:common",
-            "linux_arm64:native",
-        ],
-        target_compatible_with = not_on_windows(),
-    )
 
     native.test_suite(
         name = name,
@@ -761,14 +715,14 @@ def native_binary_test_suite(name):
             ":link_inputs_test",
             ":no_dsym_link_test",
             ":test_link_header_klibs_test",
+            ":test_library_and_srcs_link_test",
+            ":test_library_link_test",
+            ":test_library_twice_fails_test",
             ":test_data_test",
             ":test_env_test",
             ":test_for_another_target_links_test",
-            ":test_fragments_only_test",
-            ":test_fragments_test",
             ":test_link_test",
             ":test_without_env_test",
-            ":test_without_fragment_sources_fails_test",
             ":test_without_srcs_fails_test",
             ":unstaged_link_fails_test",
         ],

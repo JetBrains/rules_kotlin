@@ -5,12 +5,13 @@ A link compiles the code of every klib below it, each time. With the build setti
 kt_native_library and kt_klib_import below a linking rule an action of its own that compiles its
 klib into a static cache (kt_native_cache of klib.bzl), and the link reads the caches instead
 (collect_caches). The linking rules attach the aspect to the attributes that take klibs, so a
-kt_klib_import needs no toolchain of its own.
+kt_klib_import needs no toolchain of its own. A link reads no cache of a klib it includes, a test
+library of a test, only those of the libraries below it (collect_dep_caches).
 
 konanc builds the cache of a klib on the caches of every klib it depends on, so a library has a
-cache only if all of its deps and exports have one. A library without one, and the libraries above
-it, compile in the link as before, next to the caches below them. The toolchain says whether its
-konan target has caches at all (its static_caches).
+cache only if all of its deps, exports and associates have one. A library without one, and the
+libraries above it, compile in the link as before, next to the caches below them. The toolchain
+says whether its konan target has caches at all (its static_caches).
 
 A cache is debug code, which a link with -opt cannot use. With the build setting
 //kotlin/settings:experimental_native_optimized_static_caches as well, each library with a cache
@@ -27,7 +28,7 @@ load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
 STATIC_CACHE_INCOMPATIBLE_TAG = "kt_native_static_cache_incompatible"
 
 # The attributes of the rules of _CACHED_RULES whose targets are the klibs their klib depends on.
-_DEP_ATTRS = ["deps", "exports"]
+_DEP_ATTRS = ["deps", "exports", "associates"]
 
 # The rules whose klib has a cache, and whether a declaration it uses and its deps lack fails the
 # cache action. konanc otherwise compiles the use into code that throws: with the header klibs of
@@ -82,13 +83,17 @@ def _kt_native_cache_aspect_impl(target, ctx):
             abi_caches = depset(),
             cached = False,
             caches = depset(),
+            dep_caches = depset(),
             optimized_abi_caches = depset(),
             optimized_cached = False,
             optimized_caches = depset(),
+            optimized_dep_caches = depset(),
         )]
 
-    deps = [dep for attr in _DEP_ATTRS for dep in getattr(ctx.rule.attr, attr)]
+    deps = [dep for attr in _DEP_ATTRS for dep in getattr(ctx.rule.attr, attr, [])]
     dep_infos = [dep[KtNativeCacheInfo] for dep in deps]
+    dep_caches = depset(transitive = [info.caches for info in dep_infos])
+    optimized_dep_caches = depset(transitive = [info.optimized_caches for info in dep_infos])
 
     # The toolchain is optional: a kt_klib_import analyzes on a platform without one.
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
@@ -123,16 +128,18 @@ def _kt_native_cache_aspect_impl(target, ctx):
         abi_caches = abi_caches,
         cached = cached,
         caches = caches,
+        dep_caches = dep_caches,
         optimized_abi_caches = optimized_abi_caches,
         optimized_cached = optimized_cached,
         optimized_caches = optimized_caches,
+        optimized_dep_caches = optimized_dep_caches,
     )]
 
 kt_native_cache_aspect = aspect(
     doc = """Compiles the klib of each kt_native_library and kt_klib_import into a static cache, `<name>.kncache`.
 
     It registers the action for a library of the konan target of a toolchain with static caches, whose
-    deps and exports all have a cache, unless the library has the tag `kt_native_static_cache_incompatible`.
+    deps, exports and associates all have a cache, unless the library has the tag `kt_native_static_cache_incompatible`.
     For a toolchain with static caches of optimized code, it registers a second action, which compiles
     the klib into such a cache, `<name>.kncache_opt`. A linking rule attaches it to the attributes that
     take klibs, and links with the caches of KtNativeCacheInfo.""",
@@ -155,3 +162,20 @@ def collect_caches(deps, optimized = False):
     if optimized:
         return depset(transitive = [dep[KtNativeCacheInfo].optimized_caches for dep in deps])
     return depset(transitive = [dep[KtNativeCacheInfo].caches for dep in deps])
+
+def collect_dep_caches(libraries, optimized = False):
+    """The static caches of the libraries below `libraries`: the ones a link that includes `libraries` reads.
+
+    A link compiles the klibs it includes, e.g. the test libraries of a test, whose tests the runner
+    has only then: it reads no cache of theirs, so their cache actions do not run for it.
+
+    Args:
+      libraries: targets of attributes with kt_native_cache_aspect.
+      optimized: whether the link reads the caches of optimized code, as one with `-opt` does.
+
+    Returns:
+      A depset of the cache trees, empty when no library has one.
+    """
+    if optimized:
+        return depset(transitive = [library[KtNativeCacheInfo].optimized_dep_caches for library in libraries])
+    return depset(transitive = [library[KtNativeCacheInfo].dep_caches for library in libraries])

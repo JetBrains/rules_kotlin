@@ -196,10 +196,10 @@ the build's platform, with the Kotlin platform type `native`, and their deps are
 
 | Rule                                                   | Output             | Purpose                                                                                                                                                                                                 |
 |--------------------------------------------------------|--------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [`kt_native_library`](kotlin.md#kt_native_library)     | `<name>.klib`      | Compiles Kotlin sources into a klib. Its `exports` are klibs its dependents compile against too.                                                                                                        |
+| [`kt_native_library`](kotlin.md#kt_native_library)     | `<name>.klib`      | Compiles Kotlin sources into a klib. Its `exports` are klibs its dependents compile against too, and its `associates` libraries whose internal declarations it sees.                                    |
 | [`kt_native_binary`](kotlin.md#kt_native_binary)       | `<name>.kexe`      | Links an executable, which `bazel run` runs on a host of its target, with the files of its `data`. Its `main` is in the `srcs` or in a dep.                                                             |
-| [`kt_native_test`](kotlin.md#kt_native_test)           | `<name>.kexe`      | Links the `kotlin.test` tests of its sources into a test runner, which `bazel test` runs on a host of its konan target, with the files of its `data`. Its `associates` are libraries whose internal declarations it sees; runner options, e.g. `--ktest_filter=<pattern>`, go in `args` or `--test_arg`. |
-| [`kt_native_xctest_library`](kotlin.md#kt_native_xctest_library) | `_kt_native/<name>/lib<package>_<name>.a` | Links the `kotlin.test` tests of its sources into a static library with an XCTest case that runs them, which rules_apple's `ios_unit_test` takes in `deps`: see [Tests in the iOS simulator](#tests-in-the-ios-simulator). |
+| [`kt_native_test`](kotlin.md#kt_native_test)           | `<name>.kexe`      | Links the `kotlin.test` tests of its sources and of the libraries in its `test_libraries` into a test runner, which `bazel test` runs on a host of its konan target, with the files of its `data`. Its `associates` are libraries whose internal declarations it sees; runner options, e.g. `--ktest_filter=<pattern>`, go in `args` or `--test_arg`. |
+| [`kt_native_xctest_library`](kotlin.md#kt_native_xctest_library) | `_kt_native/<name>/lib<package>_<name>.a` | Links the `kotlin.test` tests of its sources and of the libraries in its `test_libraries` into a static library with an XCTest case that runs them, which rules_apple's `ios_unit_test` takes in `deps`: see [Tests in the iOS simulator](#tests-in-the-ios-simulator). |
 | [`kt_native_framework`](kotlin.md#kt_native_framework) | `<name>.framework` | Links a static Apple framework, named after the target like the prefix of its Objective-C names, whose header declares the API of its `srcs` and `exports` (and of their exports, unless `transitive_exports = False`). `bundle_id` is its `CFBundleIdentifier`. |
 | [`kt_klib_import`](kotlin.md#kt_klib_import)           | the `klib`         | A prebuilt klib of one `konan_target`, e.g. of a Maven library, as a dep.                                                                                                                               |
 
@@ -251,6 +251,14 @@ kt_native_test(
   with their own runfiles. They are in its runfiles tree, where `bazel run` and `bazel test` start
   it, a file of the main repository at its path from the root of the workspace: `data_test` of
   `examples/native` opens `greeting.txt` with `fopen("greeting.txt", "r")`.
+- **Test libraries.** `test_libraries` of a `kt_native_test` or a `kt_native_xctest_library` lists
+  `kt_native_library` targets whose tests it runs, next to those of its `srcs` or instead of them.
+  A test library is a library like any other, e.g. a testonly one whose `associates` are the
+  library it tests, so several tests can run it. The tests of a plain dep do not run: the test
+  runner that konanc generates has the tests of the klibs the link includes, the one of the `srcs`
+  and those of the `test_libraries`. With static caches, the link reads the caches of the
+  libraries below a test library and compiles the test library itself: the tests of a klib whose
+  code comes from a cache do not run either.
 - **Environment, shards and filter of a test.** A `kt_native_test` takes what every Bazel test
   does. `env` and `env_inherit` set the environment of its process, and the values of `env` take
   `$(location ...)` of the `data`: `env_test` of `examples/native` reads its `env` with `getenv`.
@@ -280,8 +288,8 @@ kt_native_test(
   to the tag, or make them incompatible with that platform.
 - **Sources.** A `kt_native_library` without `srcs` compiles an empty klib and passes its `exports`
   on, like a `kt_jvm_library` that only exports. A `kt_native_binary` needs `srcs` or `deps`, a
-  `kt_native_test` and a `kt_native_xctest_library` `srcs`, and a `kt_native_framework` `srcs` or
-  `exports`: without them the analysis fails with what to add.
+  `kt_native_test` and a `kt_native_xctest_library` `srcs` or `test_libraries`, and a
+  `kt_native_framework` `srcs` or `exports`: without them the analysis fails with what to add.
 - **Module names.** `module_name`, derived from the label by default, is the `unique_name` of the
   klib. No analysis check finds two klibs with one name among the deps of a target, e.g. two
   imports of one library or two versions of it: konanc fails with `The same 'unique_name=<name>'
@@ -330,10 +338,11 @@ them out of its Objective-C header that way: `kt_native_framework(name = "shared
 
 ### Tests in the iOS simulator
 
-`kt_native_xctest_library` links the tests of its sources for the test bundle of an Apple platform,
-where `kt_native_test` links a runner for the exec host. It takes `srcs`, `associates`, `deps` and
-the options of the linking rules, like `kt_native_test`, and provides a `CcInfo`: a static library
-with the tests, the klibs of its deps and the Kotlin/Native runtime,
+`kt_native_xctest_library` links the tests of its sources and of the libraries in its
+`test_libraries` for the test bundle of an Apple platform, where `kt_native_test` links a runner
+for the exec host. It takes `srcs`, `associates`, `test_libraries`, `deps` and the options of the
+linking rules, like `kt_native_test`, and provides a `CcInfo`: a static library with the tests, the
+klibs of its deps and the Kotlin/Native runtime,
 `_kt_native/<name>/lib<package>_<name>.a`, and an XCTest case, `KotlinNativeTests_<package>_<name>`, which
 the rule compiles with the Objective-C compiler of the C++ toolchain. rules_apple's `ios_unit_test`
 links its `deps` into the test bundle and runs it in the simulator:
@@ -861,9 +870,9 @@ rule strips the conventional prefixes, e.g. `src/main/resources`. An Android lib
 resources compiles sources, as a `kt_android_library` without any builds no jar to hold them.
 
 `jvm`, `android` and `native` are dicts of the other attributes of `<name>_jvm`, `<name>_android` and
-`<name>_native`, e.g. `resource_strip_prefix`, `manifest`, `custom_package` or `module_name`: the
-macro sets their `srcs`, `deps`, `exports`, `plugins`, `resources`, `opts` or `kmp_opts`, and
-`kmp_fragments` itself. `native` applies to every konan target of the library, and a value that
+`<name>_native`, e.g. `resource_strip_prefix`, `manifest`, `custom_package`, `module_name` or
+`associates`, the libraries whose `internal` declarations a test library sees: the macro sets their
+`srcs`, `deps`, `exports`, `plugins`, `resources`, `opts` or `kmp_opts`, and `kmp_fragments` itself. `native` applies to every konan target of the library, and a value that
 differs per target is a `select()`, on `@rules_kotlin//kotlin/native/platforms:is_<konan target>` or
 on `@platforms` constraints.
 
@@ -1078,8 +1087,11 @@ rule sets, which follow `deps`, `exports` and `runtime_deps`, e.g. the dexing as
 [`kt_multiplatform_test`](kotlin.md#kt_multiplatform_test) declares the tests of a
 `kt_multiplatform_library` the way the library declares its sources, as the `test/` and
 `test@<platform>/` of a Kotlin Toolchain module or the `commonTest` and `jvmTest` of a Gradle build:
-tests written once run on every platform, with the helpers each platform implements. As in
-`examples/kmp`:
+tests written once run on every platform, with the helpers each platform implements. The macro
+compiles nothing itself: the test sources are a testonly `kt_multiplatform_library`, `<name>_lib`,
+and the test of a platform has no sources and runs the library of its platform, so a test with
+another runner is the same library with other tests (see
+[Writing a custom test runner](#writing-a-custom-test-runner)). As in `examples/kmp`:
 
 ```starlark
 load("@rules_kotlin//kotlin:kmp.bzl", "kt_multiplatform_test")
@@ -1107,13 +1119,18 @@ kt_multiplatform_test(
   [`kt_multiplatform_library`](#kt_multiplatform_library), for the test: its platforms may be some
   of those of the library, and its aliases are its own. A test has no `exports`. `jvm`, `android`,
   `native` and `ios` are dicts of the other attributes of the test of that platform, e.g.
-  `jvm = dict(jvm_flags = ["-Xmx1g"])`, and the other keyword arguments, e.g. `size`, `timeout` or
-  `tags`, go to every test. The [checks](#checks) are those of the library, with messages that
-  start with `kt_multiplatform_test <name>:`; a platform that no list gives test sources fails too,
-  with the lists to add them to, and the iOS targets have [checks of their own](#ios-tests).
+  `jvm = dict(jvm_flags = ["-Xmx1g"])`; those of the compilation, `kotlinc_opts`, `javac_opts`,
+  `module_name` and `resource_strip_prefix`, go to the test library of the platform instead. The
+  keyword arguments that are attributes of a test, `size`, `timeout`, `flaky`, `local`, `args`,
+  `data`, `env`, `env_inherit`, `shard_count` and `target_compatible_with`, go to every test and
+  not to the test library: `target_compatible_with` is for the platform of the build, and the
+  native test library also builds for the iOS platform of a test bundle. The others, e.g. `tags`
+  or `features`, go to every target. The [checks](#checks) are those of the library, with messages
+  that start with `kt_multiplatform_test <name>:`; a platform that no list gives test sources fails
+  too, with the lists to add them to, and the iOS targets have [checks of their own](#ios-tests).
 - **Options and files.** The `opts` of the qualifiers covering a platform are the compiler options
-  of its test, as for the library: `opts_native` reaches the native test and the library of the
-  iOS tests, and `opts_ios` the latter alone. The `resources` are on the classpath of the JVM and
+  of its test library, as for the library: `opts_native` and `opts_ios` reach `<name>_lib_native`,
+  for the konan targets they cover. The `resources` are on the classpath of the JVM and
   of the Android test, so `resources = ["fixtures/greeting.txt"]` gives the file to both. The
   other tests have no resources: the native test reads the `data` of `native`, by its path in the
   runfiles, and the iOS test bundles the `resources` of `ios`, an attribute of `ios_test_rule`. The
@@ -1121,24 +1138,26 @@ kt_multiplatform_test(
   `resources_ios lists resources, but ios has no jvm or android platform, and only the JVM and
   Android tests take resources: remove resources_ios; the native test takes its files as data in
   native, and the iOS test as resources in ios`.
-- **Fragments.** The test sources of a group or an alias are a [fragment](#fragments) of the tests
-  of its platforms, named after it, and those of a platform are the leaf of its test: a common test
-  calls an `expect` helper that `srcs_jvm` and `srcs_native` implement with `actual`.
-  `bazel run //<pkg>:<name>.fragments` prints the test fragments.
-- **Friends.** The test of a platform compiles the test fragments only, with the library of its
-  platform as `associates`: `<library>_jvm`, `<library>_android` or `<library>_native`, the
-  targets next to the alias `library` names. So every test fragment sees the `internal`
-  declarations of every fragment of the library of that platform, as the test compilation of a
-  Gradle module sees those of its main one. The library is a dep of the test; the other deps are
-  the lists of the test. A dep of the library that the library does not export is not one of the
-  test: a test that uses it lists it too, and the library itself is not listed in `deps`.
+- **Fragments.** The test sources of a group or an alias are a [fragment](#fragments) of the test
+  library of its platforms, named after it, and those of a platform are the leaf of its test
+  library: a common test calls an `expect` helper that `srcs_jvm` and `srcs_native` implement with
+  `actual`. `bazel run //<pkg>:<name>_lib.fragments` prints the test fragments.
+- **Friends.** The test library of a platform compiles the test fragments only, with the library
+  of its platform under test as `associates`: `<library>_jvm`, `<library>_android` or
+  `<library>_native`, the targets next to the alias `library` names. So every test fragment sees
+  the `internal` declarations of every fragment of the library of that platform, as the test
+  compilation of a Gradle module sees those of its main one. The library is a dep of the test
+  library; the other deps are the lists of the test. A dep of the library that the library does
+  not export is not one of the test: a test that uses it lists it too, and the library itself is
+  not listed in `deps`.
 - **What runs.** The JVM and Android tests use JUnit 4: `kotlin.test` with `kotlin-test-junit`, or
   JUnit itself. The sources of a test are those of several fragments, so no single class names
-  its tests: by default the test runs every public class of its own jar that has a method
-  annotated with `@Test`, or is annotated with `@RunWith`, and fails when the jar has none. Setting
-  `test_class` in `jvm` or `android`, or a `main_class` other than the test runner of Bazel, runs
-  that instead. The native test generates its runner, as any `kt_native_test` does, and so does
-  the library of the iOS tests, which an XCTest case runs.
+  its tests: by default the test runs every public class of the jar of its test library that has a
+  method annotated with `@Test`, or is annotated with `@RunWith`, and fails when the jar has none.
+  Setting `test_class` in `jvm` or `android`, or a `main_class` other than the test runner of
+  Bazel, runs that instead. The native test generates the runner of the tests of its test library,
+  as any `kt_native_test` does for its `test_libraries`, and so does the library of the iOS tests,
+  which an XCTest case runs.
 - **Attributes and flags of a test.** `env` and `env_inherit` of the macro set the environment of
   every test. `shard_count` splits the JVM, the Android and the native test; the iOS test does not
   take it from the macro and runs in one shard, as the runner of rules_apple does not tell the
@@ -1157,16 +1176,15 @@ kt_multiplatform_test(
 
 With the name `shared_test`, the macro declares:
 
-| Target                            | Rule                                | Content                                                                                                                                                                              |
-|-----------------------------------|-------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `shared_test_fragment_<fragment>` | `kt_kmp_fragment` (internal)        | A private, testonly target per test fragment.                                                                                                                                        |
-| `shared_test_jvm`                 | `kt_jvm_test`                       | When `platforms` lists `jvm`: the attributes of `jvm`, the test fragments of the JVM and its leaf, with `<library>_jvm` as associate.                                                |
-| `shared_test_android`             | `kt_android_local_test`             | When `platforms` lists `android`: the attributes of `android`, e.g. its `manifest`, the test fragments of Android and its leaf, with `<library>_android` as associate.               |
-| `shared_test_native`              | `kt_native_test`                    | When `platforms` lists konan targets other than those of iOS: for the konan target of the build's platform, its test fragments and its leaf, with `<library>_native` as associate. It is incompatible with the other platforms. |
-| `shared_test_ios_lib`             | `kt_native_xctest_library`          | When `platforms` lists iOS targets: for the iOS target of the test bundle, its test fragments and its leaf, with `<library>_native` as associate, the `opts` of the qualifiers covering it, and the `link_opts` and `module_name` of `native`. It is incompatible with the other platforms. |
-| `shared_test_ios`                 | `ios_test_rule`                     | When `platforms` lists iOS targets: the test of the rule the macro is given, with `shared_test_ios_lib` and then the `deps` of `ios` as its `deps`, and the other attributes of `ios`. See [iOS tests](#ios-tests). |
-| `shared_test.fragments`           | `kt_kmp_fragments_graph` (internal) | An executable target that prints the derived test fragments.                                                                                                                         |
-| `shared_test`                     | `test_suite`                        | The tests above.                                                                                                                                                                     |
+| Target                | Rule                       | Content |
+|-----------------------|----------------------------|---------|
+| `shared_test_lib`     | `kt_multiplatform_library` | The testonly library of the test sources, with the targets of a library: `shared_test_lib_jvm`, `shared_test_lib_android` and `shared_test_lib_native`, each with `<library>_jvm`, `<library>_android` or `<library>_native` as associate, `shared_test_lib_srcs`, the private `shared_test_lib_fragment_<fragment>`, and `shared_test_lib.fragments`, which prints the derived test fragments. |
+| `shared_test_jvm`     | `kt_jvm_test`              | When `platforms` lists `jvm`: the attributes of `jvm`, no sources, and `shared_test_lib_jvm`, whose tests it runs, as the first of its `runtime_deps`. |
+| `shared_test_android` | `kt_android_local_test`    | When `platforms` lists `android`: the attributes of `android`, e.g. its `manifest`, no sources, and `shared_test_lib_android`, whose tests it runs, as the first of its `runtime_deps`. |
+| `shared_test_native`  | `kt_native_test`           | When `platforms` lists konan targets other than those of iOS: for the konan target of the build's platform, the tests of `shared_test_lib_native`, its `test_libraries`. It is incompatible with the other platforms. |
+| `shared_test_ios_lib` | `kt_native_xctest_library` | When `platforms` lists iOS targets: for the iOS target of the test bundle, the tests of `shared_test_lib_native`, its `test_libraries`, with the `link_opts` of `native`. It is incompatible with the other platforms. |
+| `shared_test_ios`     | `ios_test_rule`            | When `platforms` lists iOS targets: the test of the rule the macro is given, with `shared_test_ios_lib` and then the `deps` of `ios` as its `deps`, and the other attributes of `ios`. See [iOS tests](#ios-tests). |
+| `shared_test`         | `test_suite`               | The tests above. |
 
 `bazel test //tests:shared_test`, with no platform flag, runs the tests the host can run: on a macOS
 arm64 host, `shared_test_jvm`, `shared_test_android`, `shared_test_native` for `macos_arm64` and,
@@ -1208,13 +1226,13 @@ kt_multiplatform_test(
 )
 ```
 
-The macro links the test fragments of the iOS targets into `shared_test_ios_lib`, with
-`<library>_native` as associate and the lists of the qualifiers covering each target (`srcs_ios`,
-`deps_apple`, `opts_native`), and calls `ios_test_rule(name = "shared_test_ios", deps =
-[":shared_test_ios_lib"] + <the deps of ios>, ...)` with the other attributes of `ios` and those of
-every test. The test is one of the `test_suite`. The XCTest case is
-`KotlinNativeTests_<package>_shared_test_ios_lib`, and the test log has the names and the results
-of the Kotlin tests.
+The macro links the tests of `shared_test_lib_native` into `shared_test_ios_lib`: the test
+library compiles the test fragments of the iOS targets, with `<library>_native` as associate and
+the lists of the qualifiers covering each target (`srcs_ios`, `deps_apple`, `opts_native`). The
+macro then calls `ios_test_rule(name = "shared_test_ios", deps = [":shared_test_ios_lib"] + <the
+deps of ios>, ...)` with the other attributes of `ios` and those of every test. The test is one of
+the `test_suite`. The XCTest case is `KotlinNativeTests_<package>_shared_test_ios_lib`, and the
+test log has the names and the results of the Kotlin tests.
 
 - **`ios`.** The attributes of `ios_test_rule` other than `name`: `minimum_os_version`, which is
   required, and e.g. `runner`, `env` or `linkopts`. Its `deps` are the other libraries the test
@@ -1239,12 +1257,13 @@ of the Kotlin tests.
   to link a bundle with an `objc_library`, whatever the test collects: the library disables the
   feature `gcc_coverage_map_format`, or the build sets `--experimental_use_llvm_covmap`, with
   which a test that covers its `deps` sets `collect_code_coverage = True`.
-- **`native`.** Its `link_opts` and `module_name` are those of the link of `shared_test_ios_lib`
-  too, which compiles with the `opts` of the qualifiers covering its iOS target; its other
-  attributes, e.g. `data`, `args` or `target_compatible_with`, are of the `kt_native_test` alone,
-  as the iOS test is no `kt_native_test`. When `platforms` lists no konan target other than those
-  of iOS, the macro declares no native test, and such an attribute is an error instead of being
-  dropped: the attributes of the iOS test are those of `ios`.
+- **`native`.** Its `link_opts` are those of the link of `shared_test_ios_lib` too, and its
+  `module_name` is that of `shared_test_lib_native`, which compiles with the `opts` of the
+  qualifiers covering its iOS target; its other attributes, e.g. `data`, `args` or
+  `target_compatible_with`, are of the `kt_native_test` alone, as the iOS test is no
+  `kt_native_test`. When `platforms` lists no konan target other than those of iOS, the macro
+  declares no native test, and such an attribute is an error instead of being dropped: the
+  attributes of the iOS test are those of `ios`.
 - **`ios_test_rule`.** rules_apple's `ios_unit_test`, or a macro that takes its `name`, `deps`,
   `minimum_os_version`, `collect_code_coverage` and the attributes of a test, e.g. one of the
   repository that sets a `runner`. The libraries of the bundle need no such macro: they are the
@@ -1294,6 +1313,57 @@ against the iOS platform. The limits of the test bundle are those of
 [`kt_native_xctest_library`](#tests-in-the-ios-simulator): XCTest sees one test case, the Kotlin
 test runner takes no filter, devices and test host apps are not supported, and a
 `minimum_os_version` lower than the one Kotlin/Native compiles for links with warnings.
+
+#### Writing a custom test runner
+
+`kt_multiplatform_test` is one way to run a test library: with JUnit 4 on the JVM and on Android,
+and with the attributes it passes on. A test with another runner, e.g. one of JUnit 5, declares
+the library and the tests that run it itself, with the rules the macro calls:
+
+```starlark
+load("@rules_kotlin//kotlin:kmp.bzl", "kt_multiplatform_library")
+load("@rules_kotlin//kotlin:native.bzl", "kt_native_test")
+
+kt_multiplatform_library(
+    name = "shared_test_lib",
+    testonly = True,
+    srcs = ["common/SharedTest.kt"],
+    jvm = dict(associates = ["//shared:shared_jvm"]),        # the library of the platform under test
+    native = dict(associates = ["//shared:shared_native"]),
+    platforms = ["jvm", "linux_x64", "macos_arm64"],
+    srcs_jvm = ["jvm/PlatformOfTheTest.jvm.kt"],
+    srcs_native = ["native/PlatformOfTheTest.native.kt"],
+    deps_jvm = [...],                                        # the test framework of the runner
+)
+
+my_junit5_test(                                              # a rule or a macro of the repository
+    name = "shared_test_jvm",
+    runtime_deps = [":shared_test_lib_jvm"],
+)
+
+kt_native_test(
+    name = "shared_test_native",
+    test_libraries = [":shared_test_lib_native"],
+)
+```
+
+- **The library.** A testonly `kt_multiplatform_library` of the test sources, with the lists, the
+  aliases and the [fragments](#fragments) of any library. The `associates` of a platform are in
+  its dict and name the library of that platform under test, `<library>_jvm`, `<library>_android`
+  or `<library>_native`, not the alias: the test sources then see its `internal` declarations.
+- **The tests.** A JVM or Android test takes the library of its platform in `runtime_deps` and
+  names what it runs as its rule does, e.g. with `test_class`. A `kt_native_test` or a
+  `kt_native_xctest_library` takes it in `test_libraries`, not in `deps`, where the library links
+  and none of its tests runs (see [Options, data and inputs](#options-data-and-inputs)). A test
+  is incompatible where its library is, so a native test is skipped for the konan targets the
+  library does not list.
+- **What the macro adds.** The suite of the test classes of a jar, the test of the iOS targets
+  with their compatibility, and the `test_suite`: a test without the macro declares the ones it
+  needs.
+
+`examples/kmp` runs the native test library of `//tests:shared_test` a second time this way, as
+`shared_test_native_custom_runner`, and `examples/kmp_app` the JVM test library of
+`//shared:shared_test`, as `shared_test_jvm_custom_runner`, with a `test_class` of its own.
 
 The other rules, `kt_jvm_binary`, `kt_native_binary` and `kt_native_framework`, and a test of a
 single platform, a `kt_jvm_test`, a `kt_android_local_test` or a `kt_native_test`, compile only
@@ -1440,8 +1510,8 @@ the libraries of a `kt_multiplatform_library`, and no generated `.srcjar` is sup
   alias and a group that share a platform.
 - A library or a test of a single platform whose sources are all in one list, e.g. `srcs`,
   `srcs_native` or `srcs_jvm`, compiles them as the sources of that platform, without fragments:
-  `<name>.fragments` prints its leaf alone. The restrictions of the libraries with fragments do not
-  apply to it, so on the JVM and Android it can have `.srcjar` sources, kapt and the KSP compiler
+  `<name>.fragments`, or `<name>_lib.fragments` of a test, prints its leaf alone. The restrictions
+  of the libraries with fragments do not apply to it, so on the JVM and Android it can have `.srcjar` sources, kapt and the KSP compiler
   plugin (see [Limitations](#limitations)). Its sources cannot declare `expect` or `actual`, which
   the compiler reports as `'expect' and 'actual' declarations can be used only in multiplatform
   projects`. Sources in a second list, e.g. `srcs` and `srcs_jvm`, or a second platform make the
@@ -1705,15 +1775,15 @@ turns the cache off for that library and for the libraries that depend on it: se
   [Duplicate declarations](#duplicate-declarations)).
 - `bazel coverage` instruments the Kotlin code compiled for the JVM and Android, the sources of
   their fragments included; the Kotlin/Native rules do not instrument theirs. A
-  `kt_android_local_test` has the coverage provider of rules_android, which does not know
-  `kmp_fragments`: its instrumented files are those of the libraries it tests, and not the sources
-  of its own test fragments. An `ios_application` does not link the profile runtime of
-  instrumented Swift code, so `examples/kmp_app` leaves its Swift app out of
+  `kt_android_local_test` has the coverage provider of rules_android: the instrumented files of
+  the Android test of a `kt_multiplatform_test` are those of its test library, the sources of the
+  test fragments included, and of the libraries it tests. An `ios_application` does not link the
+  profile runtime of instrumented Swift code, so `examples/kmp_app` leaves its Swift app out of
   `--instrumentation_filter`.
-- The JVM and Android libraries of a `kt_multiplatform_library`, and the JVM and Android tests of a
-  `kt_multiplatform_test`, that compile fragments cannot have `.srcjar` sources, kapt or the KSP
-  compiler plugin. Those of a single platform with sources in one list compile no fragment and can
-  (see [Limitations of the fragments](#limitations-of-the-fragments)).
+- The JVM and Android libraries of a `kt_multiplatform_library`, and the JVM and Android test
+  libraries of a `kt_multiplatform_test`, that compile fragments cannot have `.srcjar` sources,
+  kapt or the KSP compiler plugin. Those of a single platform with sources in one list compile no
+  fragment and can (see [Limitations of the fragments](#limitations-of-the-fragments)).
   [KSP for a multiplatform library](#ksp-for-a-multiplatform-library) is a separate action with
   declared plain `.kt` outputs, which the libraries compile. KSP of a native target is that action
   too; there is no inline KSP plugin for Kotlin/Native. Generated Java sources, classes and

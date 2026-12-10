@@ -1,10 +1,9 @@
 """kt_native_test: links and runs Kotlin/Native tests.
 
-The srcs compile into a private klib, and the link generates a test runner for its tests (see
-link.bzl). The runner exits with 1 when a test fails. It takes its own options, e.g.
-`--ktest_filter=<pattern>`, through `args` or `bazel test --test_arg=...`. With kmp_fragments, the
-test sources a kt_multiplatform_test shares compile with the srcs, as K2 fragments (see
-//kotlin/internal/kmp:fragments.bzl).
+The srcs compile into a private klib, and the link generates a test runner for its tests and for
+those of the test_libraries, kt_native_library targets whose klibs it includes too (see link.bzl).
+The runner exits with 1 when a test fails. It takes its own options, e.g.
+`--ktest_filter=<pattern>`, through `args` or `bazel test --test_arg=...`.
 
 For an Apple target, `link_opts = ["-g"]` also provides `<name>.kexe.dSYM` as a default output and
 runfile, with debug paths relative to the workspace.
@@ -23,10 +22,8 @@ another platform, so a build of every target for that platform builds it too, bu
 run on the host.
 """
 
-load("//kotlin/internal/kmp:fragment.bzl", "KtFragmentInfo")
-load("//kotlin/internal/kmp:fragments.bzl", "collect_fragments")
 load(":cache.bzl", "kt_native_cache_aspect")
-load(":link.bzl", "EXECUTABLE_ATTRS", "LINK_ATTRS", "declare_dsym", "executable_runfiles", "link_native")
+load(":link.bzl", "EXECUTABLE_ATTRS", "LINK_ATTRS", "TEST_LIBRARY_ATTRS", "declare_dsym", "executable_runfiles", "link_native")
 load(":providers.bzl", "KtKlibInfo")
 load(":toolchains.bzl", "KT_NATIVE_TOOLCHAIN_TYPE")
 load(":transition.bzl", "kt_native_transition")
@@ -43,10 +40,9 @@ def _expand_env(ctx):
 
 def _kt_native_test_impl(ctx):
     tc = ctx.toolchains[KT_NATIVE_TOOLCHAIN_TYPE]
-    launcher = ctx.file._launcher
-    fragments = collect_fragments(ctx, ctx.attr.kmp_fragments, tc.konan_target, ctx.files.srcs + [launcher])
-    if fragments.srcs == [launcher]:
-        fail("%s: kt_native_test has no sources, in its srcs or its kmp_fragments; its test runner only runs the tests of its own sources" % ctx.label)
+    if not ctx.files.srcs and not ctx.attr.test_libraries:
+        fail(("%s: kt_native_test has no sources and no test_libraries; its test runner runs the tests of its own " +
+              "sources and of its test_libraries, not those of its deps") % ctx.label)
 
     binary = ctx.actions.declare_file(ctx.label.name + ".kexe")
     dsym = declare_dsym(ctx, binary)
@@ -57,8 +53,9 @@ def _kt_native_test_impl(ctx):
         dsym = dsym,
         extra_deps = ctx.attr.associates,
         friends = [associate[KtKlibInfo].compile_klib for associate in ctx.attr.associates],
+        test_libraries = ctx.attr.test_libraries,
         extra_args = ["-generate-test-runner", "-e", _LAUNCHER_MAIN],
-        fragments = fragments,
+        extra_srcs = [ctx.file._launcher],
         progress_message = "Linking Kotlin/Native test %{label} (" + tc.konan_target + ")",
     )
     return [
@@ -71,9 +68,10 @@ def _kt_native_test_impl(ctx):
     ]
 
 kt_native_test = rule(
-    doc = """Links the tests of the srcs into a Kotlin/Native test runner, `<name>.kexe`, which `bazel test` runs.
+    doc = """Links the tests of the srcs and of the test_libraries into a Kotlin/Native test runner, `<name>.kexe`, which `bazel test` runs.
 
-    Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`. The link dependencies of the target
+    Experimental. The tests use kotlin.test, e.g. `@kotlin.test.Test`. They are those of the `srcs` and of
+    the `kt_native_library` targets in `test_libraries`, not those of the `deps`. The link dependencies of the target
     must be staged: see kotlin_native.targets(...). `bazel test` runs the test on the exec host, so the test
     is for the konan target of that host, as it is by default. For another konan target, e.g. with
     `--platforms`, the test runner links but does not run on the host: set `target_compatible_with` on a
@@ -95,7 +93,7 @@ kt_native_test = rule(
     `-e <function>`, runs it in place of the one of the rule, and has neither shards nor `--test_filter`:
     Bazel then fails it when it has a `shard_count`.""",
     implementation = _kt_native_test_impl,
-    attrs = dict(LINK_ATTRS, **dict(EXECUTABLE_ATTRS, **{
+    attrs = dict(LINK_ATTRS, **dict(EXECUTABLE_ATTRS, **dict(TEST_LIBRARY_ATTRS, **{
         "associates": attr.label_list(
             doc = """kt_native_library targets whose internal declarations the srcs see. They are deps of the test
             too. The srcs compile against their header klibs when they write one (see the build setting
@@ -110,16 +108,6 @@ kt_native_test = rule(
         "env_inherit": attr.string_list(
             doc = "Environment variables the test inherits from the environment `bazel test` runs in.",
         ),
-        "kmp_fragments": attr.label_list(
-            doc = """The K2 fragments of a `kt_multiplatform_test` that the srcs refine: the test sources of the groups above
-            the konan target in its hierarchy, e.g. `common`, `native` and `apple`, and those it shares with other groups
-            or platforms. `kt_multiplatform_test` sets it from the sources of each group and platform; it is not set by
-            hand. The Kotlin sources of the fragments, and of the fragments they refine, compile with the srcs in one
-            compilation (`-Xmulti-platform`), against the deps and the associates, so the `actual` declarations of the srcs
-            implement the `expect` ones of the fragments; the srcs are the leaf fragment, named after the konan target, and
-            may be empty. The test runner runs the tests of the fragments too.""",
-            providers = [KtFragmentInfo],
-        ),
         "srcs": attr.label_list(
             doc = "Kotlin sources with the tests.",
             allow_files = [".kt"],
@@ -128,7 +116,7 @@ kt_native_test = rule(
             default = "//kotlin/internal/native:TestLauncher.kt",
             allow_single_file = True,
         ),
-    })),
+    }))),
     cfg = kt_native_transition,
     test = True,
     toolchains = [KT_NATIVE_TOOLCHAIN_TYPE],

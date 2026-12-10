@@ -93,6 +93,17 @@ kt_multiplatform_test(
     ],
 )
 
+# A test without the macro: shared_test_lib is the testonly kt_multiplatform_library of the sources
+# above, which any test can run. This one runs the tests of its native library a second time, with
+# the env and the data that SharedTest reads; it is skipped where the library is incompatible.
+kt_native_test(
+    name = "shared_test_native_custom_runner",
+    size = "small",
+    data = ["fixtures/greeting.txt"],
+    env = {"KMP_TEST_GREETING": "Hello from env"},
+    test_libraries = [":shared_test_lib_native"],
+)
+
 # --- subset platforms with runner overrides: jvm.test_class and native --ktest_filter ---
 
 kt_multiplatform_test(
@@ -209,6 +220,6 @@ sh_test(
     name = "shared_test_fragments_test",
     size = "small",
     srcs = ["shared_test_fragments_test.sh"],
-    args = ["$(rootpath :shared_test.fragments)"],
-    data = [":shared_test.fragments"],
+    args = ["$(rootpath :shared_test_lib.fragments)"],
+    data = [":shared_test_lib.fragments"],
 )

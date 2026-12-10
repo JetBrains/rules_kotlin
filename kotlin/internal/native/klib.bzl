@@ -113,8 +113,13 @@ def native_module_name(ctx):
     """
     return utils.derive_module_name(ctx)
 
-def _check_klib_deps(konan_target, deps):
-    """Fails unless every dep is a klib of `konan_target`."""
+def check_klib_deps(konan_target, deps):
+    """Fails unless every dep is a klib of `konan_target`.
+
+    Args:
+      konan_target: the konan target of the compilation or of the link.
+      deps: targets providing KtKlibInfo.
+    """
     for dep in deps:
         info = dep[KtKlibInfo]
         if info.konan_target != konan_target:
@@ -140,7 +145,7 @@ def collect_klib_deps(konan_target, deps):
     Returns:
       A depset of the klib Files.
     """
-    _check_klib_deps(konan_target, deps)
+    check_klib_deps(konan_target, deps)
     return depset(transitive = [dep[KtKlibInfo].transitive_klibs for dep in deps])
 
 def collect_compile_klib_deps(konan_target, deps):
@@ -157,7 +162,7 @@ def collect_compile_klib_deps(konan_target, deps):
     Returns:
       A depset of the klib Files.
     """
-    _check_klib_deps(konan_target, deps)
+    check_klib_deps(konan_target, deps)
     return depset(transitive = [dep[KtKlibInfo].transitive_compile_klibs for dep in deps])
 
 def duplicate_declarations_level(tc, opts):
@@ -534,6 +539,7 @@ def kt_native_link(
         klib_deps,
         progress_message,
         main_klib = None,
+        include_klibs = [],
         export_klibs = depset(),
         caches = None,
         extra_args = [],
@@ -554,6 +560,8 @@ def kt_native_link(
       progress_message: the progress message of the action.
       main_klib: the klib File whose content the output includes, like the sources of a one-step
         link (the entry point, the tests of a test runner); None to link `klib_deps` only.
+      include_klibs: more klib Files whose content the output includes, the test libraries of a
+        test runner, whose tests it then has. They are not klibs of `klib_deps`.
       export_klibs: a depset of klib Files of `klib_deps` a framework exports. konanc matches
         them by the path of their -l argument, so they must be Files of `klib_deps`.
       caches: a depset of the static caches of klibs of `klib_deps` (see kt_native_cache), whose
@@ -589,10 +597,10 @@ def kt_native_link(
         args.add(_PARTIAL_LINKAGE_LOG_LEVEL + partial_linkage_log_level)
     args.add_all(extra_args)
 
-    # konanc needs the included klib as an absolute path, and not also with -l: it would see two
+    # konanc needs each included klib as an absolute path, and not also with -l: it would see two
     # libraries of the same unique_name.
-    if main_klib:
-        args.add(main_klib, format = "-Xinclude=" + EXECROOT_PLACEHOLDER + "/%s")
+    included_klibs = ([main_klib] if main_klib else []) + include_klibs
+    args.add_all(included_klibs, format_each = "-Xinclude=" + EXECROOT_PLACEHOLDER + "/%s")
     args.add_all(klib_deps, before_each = "-l")
     args.add_all(export_klibs, format_each = "-Xexport-library=%s")
     cache_inputs = []
@@ -612,7 +620,7 @@ def kt_native_link(
         tc,
         args = args,
         inputs = depset(
-            [main_klib] if main_klib else [],
+            included_klibs,
             transitive = [klib_deps, tc.compile_inputs, tc.konan_deps.files] + cache_inputs,
         ),
         outputs = [output] + ([dsym] if dsym != None else []) + extra_outputs,

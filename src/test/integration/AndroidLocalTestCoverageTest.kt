@@ -11,14 +11,18 @@ import kotlin.io.path.writeText
 /**
  * Analyses the Android local test of a `kt_multiplatform_test` for coverage, on Bazel 8.
  *
- * Bazel 8 registers the baseline coverage action of a target in every call of
- * `coverage_common.instrumented_files_info`. rules_android makes the call whose provider
- * `kt_android_local_test` returns: a second call of the Kotlin compilation, over the sources of
- * the `kmp_fragments` too, was a conflict of two actions that write `baseline_coverage.dat`, which
- * failed the analysis of the test in a coverage build.
+ * Its Android test library has a common fragment and deps, but no Android sources or manifest.
  *
- * The test still instruments the library it tests: the instrumented files of the local test are
- * the sources of the Android library, common ones included, and not those of the JVM library.
+ * Bazel 8 registers the baseline coverage action of a target in every call of
+ * `coverage_common.instrumented_files_info`. A `kt_android_local_test` has two: that of
+ * rules_android, whose provider it returns, and that of the Kotlin compilation. Two calls that
+ * name different files are a conflict of two actions that write `baseline_coverage.dat`, which
+ * fails the analysis of the test in a coverage build, as it did for a test that compiled
+ * `kmp_fragments`. The test of the macro has no sources, so its calls agree.
+ *
+ * The test instruments its test library and the library it tests: the instrumented files of the
+ * local test are the test sources and the sources of the Android library, common ones included,
+ * and not those of the JVM library.
  */
 class AndroidLocalTestCoverageTest : BazelIntegrationTestBase() {
   @Test
@@ -100,7 +104,10 @@ class AndroidLocalTestCoverageTest : BazelIntegrationTestBase() {
           name = "shared_test",
           srcs = ["GreetingTest.kt"],
           library = ":shared",
-          platforms = ["android"],
+          platforms = [
+              "jvm",
+              "android",
+          ],
           deps = [
               ":junit",
               "@rules_kotlin//kotlin/compiler:kotlin-test",
@@ -182,7 +189,9 @@ class AndroidLocalTestCoverageTest : BazelIntegrationTestBase() {
         .toString(UTF_8)
         .lines()
 
-    for (source in listOf("shared/Greeting.kt", "shared/Platform.android.kt")) {
+    val sources =
+      listOf("shared/Greeting.kt", "shared/Platform.android.kt", "shared/GreetingTest.kt")
+    for (source in sources) {
       assertTrue("the local test should instrument $source: $instrumented", source in instrumented)
     }
     assertFalse(

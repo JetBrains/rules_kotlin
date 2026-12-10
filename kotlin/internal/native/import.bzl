@@ -18,6 +18,7 @@ def _kt_klib_import_impl(ctx):
         DefaultInfo(files = depset([klib])),
         KtKlibInfo(
             compile_klib = klib,
+            dep_klibs = collect_klib_deps(konan_target, ctx.attr.deps + ctx.attr.exports),
             exported_klibs = depset(
                 [export.klib for export in exports],
                 transitive = [export.exported_klibs for export in exports],

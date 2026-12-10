@@ -8,9 +8,6 @@ reads one.
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//kotlin:native.bzl", "kt_native_library", "kt_native_xctest_library")
-
-# buildifier: disable=bzl-visibility
-load("//kotlin/internal/kmp:fragment.bzl", "kt_kmp_fragment")
 load(
     ":common.bzl",
     "FAKE_COVERAGE_FLAGS",
@@ -119,8 +116,33 @@ def _xctest_link_test_impl(ctx):
     asserts.equals(env, "iPhoneSimulator", link.env.get("APPLE_SDK_PLATFORM"), str(link.env))
     asserts.equals(env, [library], analysistest.target_under_test(env)[DefaultInfo].files.to_list())
 
-    # Without kmp_fragments, the library compiles no fragments.
+    # The library compiles no fragments: those of a multiplatform test are in its test library.
     asserts.false(env, "-Xmulti-platform" in compile_tool, str(compile_tool))
+
+    return analysistest.end(env)
+
+def _xctest_test_libraries_link_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    # Without srcs, the private klib has the launcher alone.
+    compile = single_action(env, "KotlinNativeKlibCompile")
+    asserts.equals(env, [_expanded(env, _LAUNCHER).path], launcher_values(compile.argv, "--source"))
+
+    # The link includes the private klib and then the klib of the test library, whose tests the
+    # generated runner then has, in the one object file of the Kotlin code, and links the klibs
+    # below the test library.
+    tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
+    asserts.equals(
+        env,
+        ["xctest_test_library_runner.klib", "xctest_test_library_ios_simulator_arm64.klib"],
+        [path.rpartition("/")[2] for path in prefixed(tool, "-Xinclude=")],
+    )
+    asserts.equals(
+        env,
+        ["xctest_app_ios_simulator_arm64.klib", "xctest_greeter_ios_simulator_arm64.klib"],
+        _basenames(libraries(tool)),
+    )
+    asserts.true(env, "-generate-test-runner" in tool, str(tool))
 
     return analysistest.end(env)
 
@@ -169,34 +191,6 @@ def _xctest_coverage_test_impl(ctx):
 
     return analysistest.end(env)
 
-def _xctest_fragments_test_impl(ctx):
-    env = analysistest.begin(ctx)
-
-    # The launcher is a source of the leaf fragment, after the srcs: every Kotlin source of a
-    # multiplatform compilation belongs to a fragment.
-    compile = single_action(env, "KotlinNativeKlibCompile")
-    compile_tool = tool_arguments(compile.argv)
-    common = PACKAGE + "/testdata/common.kt"
-    actual = PACKAGE + "/testdata/actual.kt"
-    launcher = _expanded(env, _LAUNCHER).path
-    asserts.equals(env, [common, actual, launcher], launcher_values(compile.argv, "--source"))
-    asserts.true(env, "-Xmulti-platform" in compile_tool, str(compile_tool))
-    asserts.equals(env, ["common,ios_simulator_arm64"], prefixed(compile_tool, "-Xfragments="))
-    asserts.equals(
-        env,
-        ["common:" + common, "ios_simulator_arm64:" + actual, "ios_simulator_arm64:" + launcher],
-        prefixed(compile_tool, "-Xfragment-sources="),
-    )
-    asserts.equals(env, ["ios_simulator_arm64:common"], prefixed(compile_tool, "-Xfragment-refines="))
-
-    # The link includes the private klib, and gets no fragment flag.
-    main_klib = compile.outputs.to_list()[0]
-    link_tool = tool_arguments(single_action(env, "KotlinNativeLink").argv)
-    asserts.equals(env, ["__EXECROOT__/" + main_klib.path], prefixed(link_tool, "-Xinclude="))
-    asserts.equals(env, [], prefixed(link_tool, "-Xfragment"))
-
-    return analysistest.end(env)
-
 def _xctest_non_apple_test_impl(ctx):
     env = analysistest.begin(ctx)
 
@@ -225,7 +219,7 @@ def _xctest_same_identifier_test_impl(ctx):
 def _xctest_without_srcs_test_impl(ctx):
     env = analysistest.begin(ctx)
 
-    asserts.expect_failure(env, "kt_native_xctest_library has no sources, in its srcs or its kmp_fragments; the test bundle only runs the tests of its own sources")
+    asserts.expect_failure(env, "kt_native_xctest_library has no sources and no test_libraries; the test bundle runs the tests of its own sources and of its test_libraries, not those of its deps")
 
     return analysistest.end(env)
 
@@ -241,6 +235,10 @@ xctest_link_header_klibs_test = analysistest.make(
     attrs = HEADER_KLIBS_ATTRS,
     config_settings = with_header_klibs(_ACTIONS_CONFIG),
 )
+xctest_test_libraries_link_test = analysistest.make(
+    _xctest_test_libraries_link_test_impl,
+    config_settings = _ACTIONS_CONFIG,
+)
 xctest_names_test = analysistest.make(
     _xctest_names_test_impl,
     attrs = {"suffix": attr.string()},
@@ -248,7 +246,6 @@ xctest_names_test = analysistest.make(
 )
 xctest_same_identifier_test = analysistest.make(_xctest_same_identifier_test_impl, config_settings = _ACTIONS_CONFIG)
 xctest_cc_info_test = analysistest.make(_xctest_cc_info_test_impl, config_settings = _ACTIONS_CONFIG)
-xctest_fragments_test = analysistest.make(_xctest_fragments_test_impl, config_settings = _ACTIONS_CONFIG)
 
 def _coverage_config(llvm_format):
     """`_ACTIONS_CONFIG` of a coverage build that instruments the package of the tests, in the gcov or the LLVM format."""
@@ -310,6 +307,21 @@ def native_xctest_test_suite(name):
         associates = [":xctest_app_ios_simulator_arm64"],
         tags = ["manual"],
     )
+
+    # The tests of a library of tests of app, without sources of its own.
+    kt_native_library(
+        name = "xctest_test_library_ios_simulator_arm64",
+        testonly = True,
+        srcs = ["testdata/greeter.kt"],
+        associates = [":xctest_app_ios_simulator_arm64"],
+        tags = ["manual"],
+    )
+    kt_native_xctest_library(
+        name = "xctest_test_library_runner",
+        testonly = True,
+        tags = ["manual"],
+        test_libraries = [":xctest_test_library_ios_simulator_arm64"],
+    )
     kt_native_xctest_library(
         name = "xctest-app.tests+2",
         srcs = ["testdata/greeter.kt"],
@@ -340,42 +352,6 @@ def native_xctest_test_suite(name):
         tags = ["manual"],
     )
 
-    # Tests whose sources are fragments: one with srcs of its own, and one whose fragments have no
-    # source either.
-    kt_kmp_fragment(
-        name = "xctest_common_fragment",
-        testonly = True,
-        srcs = ["testdata/common.kt"],
-        fragment_name = "common",
-        platforms = [
-            "jvm",
-            "ios_simulator_arm64",
-        ],
-        tags = ["manual"],
-    )
-    kt_kmp_fragment(
-        name = "xctest_empty_fragment",
-        testonly = True,
-        fragment_name = "common",
-        platforms = ["ios_simulator_arm64"],
-        tags = ["manual"],
-    )
-    kt_native_xctest_library(
-        name = "xctest_fragments_tests",
-        testonly = True,
-        srcs = ["testdata/actual.kt"],
-        associates = [":xctest_app_ios_simulator_arm64"],
-        kmp_fragments = [":xctest_common_fragment"],
-        tags = ["manual"],
-    )
-    kt_native_xctest_library(
-        name = "xctest_empty_fragments_tests",
-        testonly = True,
-        associates = [":xctest_app_ios_simulator_arm64"],
-        kmp_fragments = [":xctest_empty_fragment"],
-        tags = ["manual"],
-    )
-
     xctest_link_test(
         name = "xctest_link_test",
         target_under_test = ":xctest_app_tests",
@@ -385,6 +361,11 @@ def native_xctest_test_suite(name):
         name = "xctest_link_header_klibs_test",
         target_under_test = ":xctest_app_tests",
         header_klibs = True,
+        target_compatible_with = not_on_windows(),
+    )
+    xctest_test_libraries_link_test(
+        name = "xctest_test_libraries_link_test",
+        target_under_test = ":xctest_test_library_runner",
         target_compatible_with = not_on_windows(),
     )
     xctest_names_test(
@@ -420,11 +401,6 @@ def native_xctest_test_suite(name):
         target_under_test = ":xctest_app_tests",
         target_compatible_with = not_on_windows(),
     )
-    xctest_fragments_test(
-        name = "xctest_fragments_test",
-        target_under_test = ":xctest_fragments_tests",
-        target_compatible_with = not_on_windows(),
-    )
     xctest_non_apple_test(
         name = "xctest_non_apple_fails_test",
         target_under_test = ":xctest_linux_tests",
@@ -435,26 +411,20 @@ def native_xctest_test_suite(name):
         target_under_test = ":xctest_no_srcs_tests",
         target_compatible_with = not_on_windows(),
     )
-    xctest_without_srcs_test(
-        name = "xctest_without_fragment_sources_fails_test",
-        target_under_test = ":xctest_empty_fragments_tests",
-        target_compatible_with = not_on_windows(),
-    )
 
     native.test_suite(
         name = name,
         tests = [
             ":xctest_cc_info_test",
             ":xctest_coverage_test",
-            ":xctest_fragments_test",
             ":xctest_link_header_klibs_test",
             ":xctest_link_test",
+            ":xctest_test_libraries_link_test",
             ":xctest_llvm_coverage_test",
             ":xctest_names_of_other_characters_test",
             ":xctest_names_test",
             ":xctest_same_identifier_test",
             ":xctest_non_apple_fails_test",
-            ":xctest_without_fragment_sources_fails_test",
             ":xctest_without_srcs_fails_test",
         ],
     )

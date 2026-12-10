@@ -160,6 +160,37 @@ def _uncached_link_test_impl(ctx):
 
     return analysistest.end(env)
 
+def _test_library_link_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    link = single_action(env, "KotlinNativeLink")
+    tool = tool_arguments(link.argv)
+    included = prefixed(tool, "-Xinclude=")
+    asserts.equals(
+        env,
+        [ctx.attr.test_library + ".klib", ctx.attr.runner + ".klib"],
+        _basenames(included),
+    )
+    asserts.equals(env, ctx.attr.klibs, _basenames(libraries(tool)))
+
+    # The link reads the caches of the libraries below the test library, which the aspect reaches
+    # through its associates, and not the cache of the test library: konanc would take its code
+    # from the cache, and the generated runner would have none of its tests.
+    asserts.equals(
+        env,
+        [],
+        [f.path for f in link.inputs.to_list() if "/" + ctx.attr.test_library + ".kncache" in f.path],
+    )
+    directories = prefixed(tool, _CACHE_DIRECTORY)
+    asserts.equals(env, ctx.attr.caches, _basenames(directories[1:]) if directories else [])
+    asserts.equals(env, ctx.attr.optimized, "-opt" in tool)
+    asserts.equals(env, ctx.attr.optimized, _RELEASE_BINARY_CACHE in tool)
+    if directories:
+        system_cache = OPTIMIZED_SYSTEM_CACHE if ctx.attr.optimized else SYSTEM_CACHE
+        asserts.equals(env, system_cache % ctx.attr.konan_target, directories[0])
+
+    return analysistest.end(env)
+
 def _cache_flavor_failure_test_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, ctx.attr.message)
@@ -269,6 +300,15 @@ _LINK_ATTRS = {
     "optimized": attr.bool(doc = "whether the link has -opt, and reads the caches of optimized code"),
 }
 
+_TEST_LIBRARY_LINK_ATTRS = {
+    "caches": attr.string_list(doc = "the basenames of the dependency caches the link reads"),
+    "klibs": attr.string_list(doc = "the basenames of the klibs the link gets with -l"),
+    "konan_target": attr.string(doc = "the konan target of the link"),
+    "optimized": attr.bool(doc = "whether the link has -opt and reads optimized caches"),
+    "runner": attr.string(doc = "the name of the test, that of its private klib"),
+    "test_library": attr.string(doc = "the name of the test library, that of its klib"),
+}
+
 _DEAD_STRIP_ATTRS = {
     "reads_caches": attr.bool(doc = "whether the link of the library reads caches"),
 }
@@ -311,6 +351,21 @@ cached_link_ios_simulator_arm64_test = analysistest.make(
     _cached_link_test_impl,
     attrs = _LINK_ATTRS,
     config_settings = _IOS_SIMULATOR_ARM64,
+)
+test_library_link_test = analysistest.make(
+    _test_library_link_test_impl,
+    attrs = _TEST_LIBRARY_LINK_ATTRS,
+    config_settings = _LINUX_ARM64,
+)
+test_library_link_optimized_test = analysistest.make(
+    _test_library_link_test_impl,
+    attrs = _TEST_LIBRARY_LINK_ATTRS,
+    config_settings = _LINUX_ARM64_OPTIMIZED,
+)
+test_library_link_without_caches_test = analysistest.make(
+    _test_library_link_test_impl,
+    attrs = _TEST_LIBRARY_LINK_ATTRS,
+    config_settings = for_target("linux_arm64"),
 )
 cached_xctest_link_test = analysistest.make(
     _cached_link_test_impl,
@@ -540,6 +595,26 @@ def native_cache_test_suite(name):
         associates = [":cache_mid"],
         tags = ["manual"],
     )
+
+    # Tests of a library of tests of mid, which the links include.
+    kt_native_library(
+        name = "cache_test_library",
+        testonly = True,
+        srcs = ["testdata/greeter.kt"],
+        associates = [":cache_mid"],
+        tags = ["manual"],
+    )
+    kt_native_test(
+        name = "cache_test_library_runner",
+        test_libraries = [":cache_test_library"],
+        tags = ["manual"],
+    )
+    kt_native_test(
+        name = "cache_test_library_runner_opt",
+        link_opts = ["-opt"],
+        test_libraries = [":cache_test_library"],
+        tags = ["manual"],
+    )
     kt_native_framework(
         name = "CacheKit",
         tags = ["manual"],
@@ -695,6 +770,38 @@ def native_cache_test_suite(name):
         caches = mid_caches,
         klibs = mid_klibs,
         konan_target = "ios_simulator_arm64",
+        target_compatible_with = not_on_windows(),
+    )
+    test_library_link_test(
+        name = "cache_test_library_link_test",
+        target_under_test = ":cache_test_library_runner",
+        caches = mid_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        optimized = False,
+        runner = "cache_test_library_runner",
+        test_library = "cache_test_library",
+        target_compatible_with = not_on_windows(),
+    )
+    test_library_link_optimized_test(
+        name = "cache_test_library_optimized_link_test",
+        target_under_test = ":cache_test_library_runner_opt",
+        caches = mid_optimized_caches,
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        optimized = True,
+        runner = "cache_test_library_runner_opt",
+        test_library = "cache_test_library",
+        target_compatible_with = not_on_windows(),
+    )
+    test_library_link_without_caches_test(
+        name = "cache_test_library_without_caches_link_test",
+        target_under_test = ":cache_test_library_runner",
+        klibs = mid_klibs,
+        konan_target = "linux_arm64",
+        optimized = False,
+        runner = "cache_test_library_runner",
+        test_library = "cache_test_library",
         target_compatible_with = not_on_windows(),
     )
 
@@ -1085,6 +1192,9 @@ def native_cache_test_suite(name):
             ":cache_optimized_opt_link_above_tagged_test",
             ":cache_optimized_opt_link_test",
             ":cache_test_link_test",
+            ":cache_test_library_link_test",
+            ":cache_test_library_optimized_link_test",
+            ":cache_test_library_without_caches_link_test",
             ":cache_unstaged_link_fails_test",
             ":cache_without_optimized_system_cache_debug_link_test",
             ":cache_without_optimized_system_cache_opt_link_test",

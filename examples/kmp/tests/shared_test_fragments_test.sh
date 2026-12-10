@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies that //tests:shared_test.fragments prints the exact derived K2 test fragment graph.
+# Verifies that //tests:shared_test_lib.fragments prints the exact derived K2 test fragment graph.
 set -euo pipefail
 
 fragments_bin="$1"
@@ -54,7 +54,7 @@ case "$fragments_bin" in
 esac
 
 if ! diff -u "$tmp/expected" "$tmp/actual" >&2; then
-  echo "FAIL: //tests:shared_test.fragments stdout mismatch" >&2
+  echo "FAIL: //tests:shared_test_lib.fragments stdout mismatch" >&2
   exit 1
 fi
 

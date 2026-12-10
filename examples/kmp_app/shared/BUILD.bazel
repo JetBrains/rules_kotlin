@@ -1,4 +1,5 @@
 load("@rules_apple//apple:ios.bzl", "ios_unit_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_test")
 load("@rules_kotlin//kotlin:kmp.bzl", "kt_multiplatform_library", "kt_multiplatform_test")
 
 # The alias of kotlinx.coroutines (see MODULE.bazel), which selects its variant like //shared does.
@@ -73,4 +74,14 @@ kt_multiplatform_test(
     srcs_ios = glob(["src/iosTest/kotlin/**/*.kt"]),
     srcs_jvm = glob(["src/jvmTest/kotlin/**/*.kt"]),
     deps = [COROUTINES],
+)
+
+# A test without the macro: shared_test_lib is the testonly kt_multiplatform_library of the sources
+# above, which any test can run. This one runs one class of its JVM library, where shared_test_jvm
+# runs the suite of all of them.
+kt_jvm_test(
+    name = "shared_test_jvm_custom_runner",
+    size = "small",
+    test_class = "org.example.kmpapp.GreetingTest",
+    runtime_deps = [":shared_test_lib_jvm"],
 )

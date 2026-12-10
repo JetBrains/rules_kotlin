@@ -17,7 +17,9 @@ import kotlin.io.path.writeText
  * packages: the test case of the one passes and that of the other fails.
  *
  * A `kt_multiplatform_test` of the JVM and of the iOS simulator, with `ios_unit_test` as its
- * `ios_test_rule`, runs both tests through its `test_suite`, with no platform flag. Its `ios` has
+ * `ios_test_rule`, runs both tests through its `test_suite`, with no platform flag. Its Kotlin
+ * tests are those of its test library, a `kt_native_library` that the library of the iOS tests
+ * includes: their names are in the log, as a test bundle without them passes too. Its `ios` has
  * an `objc_library` as `deps`: the test bundle links it next to the Kotlin tests, and runs its
  * XCTest case too. With `--ios_multi_cpus=x86_64`, the simulator rules_apple picks on a Linux or
  * an Intel host, which is no konan target, the iOS test is skipped and the suite still passes.

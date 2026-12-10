@@ -1,4 +1,4 @@
-"""Analysis tests for the kmp_fragments and the kmp_opts of kt_jvm_library and kt_jvm_test: the K2 fragments and the options of the KotlinCompile action."""
+"""Analysis tests for the kmp_fragments and the kmp_opts of JVM libraries, including test libraries."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
@@ -349,9 +349,8 @@ def _kmp_fragments_contents():
         tags = ["manual"],
     )
 
-    # Tests of kf_library, whose test sources are fragments of their own: the test of the JVM alone,
-    # and one without srcs, which compiles the fragments only. A test without fragments compiles as
-    # before.
+    # Test libraries of kf_library, with a runner for each; one library has sources of its own,
+    # one compiles fragments only, and one has no fragments.
     kt_kmp_fragment(
         name = "kf_test_common",
         testonly = True,
@@ -372,30 +371,48 @@ def _kmp_fragments_contents():
         refines = [":kf_test_common"],
         tags = ["manual"],
     )
-    kt_jvm_test(
-        name = "kf_test",
+    kt_jvm_library(
+        name = "kf_test_lib",
+        testonly = True,
         srcs = [":kf_jvm_greeting_test_kt"],
         associates = [":kf_library"],
         kmp_fragments = [":kf_test_common"],
         tags = ["manual"],
-        test_class = "kf.GreetingTest",
     )
     kt_jvm_test(
-        name = "kf_sourceless_test",
-        associates = [":kf_library"],
-        kmp_fragments = [":kf_test_jvm_android"],
+        name = "kf_test",
+        runtime_deps = [":kf_test_lib"],
         tags = ["manual"],
         test_class = "kf.GreetingTest",
     )
+    kt_jvm_library(
+        name = "kf_sourceless_test_lib",
+        testonly = True,
+        associates = [":kf_library"],
+        kmp_fragments = [":kf_test_jvm_android"],
+        tags = ["manual"],
+    )
     kt_jvm_test(
-        name = "kf_free_test",
+        name = "kf_sourceless_test",
+        runtime_deps = [":kf_sourceless_test_lib"],
+        tags = ["manual"],
+        test_class = "kf.GreetingTest",
+    )
+    kt_jvm_library(
+        name = "kf_free_test_lib",
+        testonly = True,
         srcs = [":kf_associating_kt"],
         associates = [":kf_library"],
+        tags = ["manual"],
+    )
+    kt_jvm_test(
+        name = "kf_free_test",
+        runtime_deps = [":kf_free_test_lib"],
         tags = ["manual"],
         test_class = "kf.GreetingTest",
     )
 
-    # The options of a multiplatform library or test for the platform: with fragments, after the
+    # The options of a multiplatform library or test library for the platform: with fragments, after the
     # options of kotlinc_opts, and in a test. A flag and its value are two options, so a list
     # repeats a token.
     kt_jvm_library(
@@ -422,12 +439,18 @@ def _kmp_fragments_contents():
         kotlinc_opts = ":kf_kotlinc_options",
         tags = ["manual"],
     )
-    kt_jvm_test(
-        name = "kf_opts_test",
+    kt_jvm_library(
+        name = "kf_opts_test_lib",
+        testonly = True,
         srcs = [":kf_jvm_greeting_test_kt"],
         associates = [":kf_library"],
         kmp_fragments = [":kf_test_common"],
         kmp_opts = _OPTS,
+        tags = ["manual"],
+    )
+    kt_jvm_test(
+        name = "kf_opts_test",
+        runtime_deps = [":kf_opts_test_lib"],
         tags = ["manual"],
         test_class = "kf.GreetingTest",
     )
@@ -565,7 +588,7 @@ def _kmp_fragments_contents():
     )
     _fragments_test(
         name = "kmp_fragments_jvm_test_test",
-        target_under_test = ":kf_test",
+        target_under_test = ":kf_test_lib",
         fragment_sources = {
             "common": ["GreetingTest.kt"],
             "jvm": ["GreetingTest.jvm.kt"],
@@ -576,7 +599,7 @@ def _kmp_fragments_contents():
     )
     _fragments_test(
         name = "kmp_fragments_sourceless_jvm_test_test",
-        target_under_test = ":kf_sourceless_test",
+        target_under_test = ":kf_sourceless_test_lib",
         fragment_sources = {
             "common": ["GreetingTest.kt"],
             "jvm_android": ["GreetingTest.jvm.kt"],
@@ -587,7 +610,7 @@ def _kmp_fragments_contents():
     )
     _no_fragments_test(
         name = "kmp_fragments_none_jvm_test_test",
-        target_under_test = ":kf_free_test",
+        target_under_test = ":kf_free_test_lib",
     )
     _opts_test(
         name = "kmp_opts_library_test",
@@ -604,10 +627,10 @@ def _kmp_fragments_contents():
     )
     _opts_test(
         name = "kmp_opts_jvm_test_test",
-        target_under_test = ":kf_opts_test",
+        target_under_test = ":kf_opts_test_lib",
         fragments = True,
         opts = _OPTS,
-        twin = ":kf_test",
+        twin = ":kf_test_lib",
     )
     _expect_failure_test(
         name = "kmp_opts_worker_flag_fails_test",
