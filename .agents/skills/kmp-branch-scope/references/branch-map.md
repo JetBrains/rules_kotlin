@@ -1,7 +1,7 @@
 # Branch map: Kotlin/Native and Kotlin Multiplatform in rules_kotlin
 
-Snapshot: `715153b3` (2026-12-08). It covers 71 commits, from `09145518` to `715153b3`, on top of upstream master `239007ef`
-("Add Kover code coverage support (#1831)"). Together they touch 336 files: 284 added and 52 upstream files modified/deleted/renamed.
+Snapshot: `31f41e36` (2026-12-11). It covers 73 commits, from `09145518` to `31f41e36`, on top of upstream master `239007ef`
+("Add Kover code coverage support (#1831)"). Together they touch 334 files: 284 added and 50 upstream files modified/deleted/renamed.
 `scripts/scope.sh` marks with `*` every commit of the range that this map does not list yet. Facts
 below are as of the snapshot, and commit messages can be stale. Check a detail against the code before relying on it.
 
@@ -161,6 +161,8 @@ upgrade script.
       of `android_local_test` public, for the docs.
     - `examples/kmp` has `//tests:shared_test`, and `greetingFrom` of `//shared` is `internal`. It is the second step of
       porting Kotlin Toolchain features.
+    - Since `31f41e36` the test of a platform compiles nothing: the test fragments, the associate and
+      `<name>.fragments` are those of `<name>_lib`, and no test rule has `kmp_fragments`.
 32. `4837d476` Record kt_multiplatform_test and the two commits before it in the branch map of the scope skill
     - This map up to `a926cb0e`. An update of the map is a commit of its own since `42b1225c` tracks the skill.
 33. `e616b3ba` Run Android local tests and iOS simulator tests from kt_multiplatform_test
@@ -179,6 +181,8 @@ upgrade script.
       is a `bazel_dep`.
     - `examples/kmp` runs an Android test, and `examples/kmp_app` tests `//shared` with the macro on the JVM, Android and
       the iOS simulator. `NativeXctestTest.kt` and `AndroidLocalTestCoverageTest.kt` in `src/test/integration`.
+    - Since `31f41e36` `compile.bzl` calls `instrumented_files_info` for a `kt_android_local_test` again, and
+      `<name>_ios_lib` takes the tests of `<name>_lib_native` in `test_libraries`.
 34. `499989e0` Link the archive of kt_native_xctest_library lazily and take deps in ios of kt_multiplatform_test
     - Revises `e616b3ba`. Only the XCTest case of a `kt_native_xctest_library` is `alwayslink`: the archive holds the
       static libraries that the klibs embed, with repeated members (Skia in a Compose Multiplatform module), and all
@@ -187,6 +191,7 @@ upgrade script.
       `<name>_ios_lib`, a list or a `select()`. Any other type fails when the macro is called.
     - The reason was the migration of kotlinconf-app, which needed a rule that rewrote the `CcInfo` and a wrapper of
       `ios_unit_test` for FirebaseMessaging.
+    - Since `31f41e36` the library also runs the tests of its `test_libraries`, still without `alwayslink`.
 35. `6ea72ff0` Record the iOS and Android tests of kt_multiplatform_test and the lazy XCTest link in the branch map
     - This map up to `499989e0`, covering `4837d476`, `e616b3ba` and `499989e0`.
 36. `b9da1fb9` Exercise kt_multiplatform_test fragments, Robolectric and iOS bundles in the KMP examples
@@ -572,11 +577,80 @@ upgrade script.
     - Left out: a native Linux x86_64 host was unavailable; the matrix ran under amd64 emulation on an arm64 Docker
       engine. The Android coverage test remains blocked by Maven HTTP 429.
     - `514f836a`, `81ddf342`, `809a8b3f` and `715153b3` are signed and have no co-author trailer.
+72. `9b7736c8` Record the partial linkage and cache-flavor link checks and the Linux x86_64 runs in the branch map
+    - This map up to `715153b3`, covering `514f836a`, `81ddf342`, `809a8b3f` and `715153b3`. It is signed.
+73. `31f41e36` Compile the tests of kt_multiplatform_test in a testonly kt_multiplatform_library that a test per platform runs
+    - Revises `a926cb0e`, `e616b3ba`, `499989e0` and the `kt_native_test` of `8acd01fb`. `kt_multiplatform_test` calls
+      the public `kt_multiplatform_library` for `<name>_lib`, testonly, after it parsed the declaration itself, and
+      declares one test per platform without sources: `<name>_jvm` and `<name>_android` have `<name>_lib_jvm` and
+      `<name>_lib_android` as the first of their `runtime_deps`, `<name>_native` and `<name>_ios_lib` have
+      `<name>_lib_native` in `test_libraries`. The associate of each platform test library is `<library>_<platform>`.
+    - `kt_native_test` and `kt_native_xctest_library` take `test_libraries` (`TEST_LIBRARY_ATTRS` of `link.bzl`):
+      `link_native(test_libraries = ...)` includes each klib with `-Xinclude` after the private klib
+      (`kt_native_link(include_klibs = ...)`), links the klibs below them (`KtKlibInfo.dep_klibs`), and reads the
+      caches below them only (`KtNativeCacheInfo.dep_caches` and `optimized_dep_caches`, `collect_dep_caches`). A
+      test library that the link also links fails the analysis. `link_native` takes the launcher as `extra_srcs`,
+      not `fragments`; a test without srcs and without test libraries fails.
+    - `kt_native_library` takes `associates`: friends of its compilation and deps of its klib, which
+      `kt_native_cache_aspect` follows (`_DEP_ATTRS`). `kt_klib_import` fills `dep_klibs` too.
+    - `kt_android_library` takes its `kmp_fragments` for sources, which revises the fragment support of `3e4cadb3`:
+      `_process_exceptions` of `kt_android_library_impl.bzl` replaces the `ExceptionsProcessor` of rules_android for a
+      library with fragments, `deps` and no file in `srcs` or `idl_srcs`, and hands every other library to it. That
+      processor counts `srcs`, `idl_srcs` and `common_srcs` only, and failed the analysis of `<name>_lib_android` of a
+      test without `srcs_android`, and of the Android library of a `kt_multiplatform_library` with common sources only
+      and no `manifest`, with "Setting `deps` without `srcs` or `resource_files` is not supported". `kt_jvm_library`
+      had the matching exemption since `3e4cadb3`.
+    - `test.bzl` of the macro: `_LIBRARY_COMPILE_ATTRS` (`kotlinc_opts`, `javac_opts`, `module_name`,
+      `resource_strip_prefix`) go from `jvm`, `android` and `native` to the test library, `_RUNNER_ATTRS` (the
+      attributes of a Bazel test, `data` and `target_compatible_with`) go to the tests alone, and the other keyword
+      arguments to every target. `suite_attrs(package, jar_name, attrs)` names the jar of the test library,
+      `<name>_lib_jvm.jar` or `lib<name>_lib_android.jar`. `multiplatform.bzl` and `declaration.bzl` did not change.
+    - Gone: `kmp_fragments` and `kmp_opts` of the four test rules, `attrs.test_kmp_attrs`, the `android` leaf of a
+      `kt_android_local_test` and its missing `instrumented_files_info` in `compile.bzl`. `kt_jvm_test.bzl` and
+      `kt_android_local_test.bzl` have no delta to upstream any more. `<name>.fragments` and `<name>_fragment_<f>` of
+      a test are `<name>_lib.fragments` and `<name>_lib_fragment_<f>`, without an alias.
+    - Tests: `library_test.bzl`, `binary_test.bzl`, `cache_test.bzl`, `xctest_test.bzl` (the fragment cases of the
+      test rules are gone), `jvm/kmp_fragments_test.bzl` (test libraries with a `kt_jvm_test` each),
+      `test_macro_test.bzl` (the libraries, the tests without sources, `tm_custom_test_*`, a test written without
+      the macro, and `tm_jvm_android_test`, whose Android test library has a common fragment and `deps` only, over a
+      library without a manifest), `NativeCompilationModesTest.kt` (the names of the tests of the srcs and of a test
+      library in the log of every mode, and no cache of the test library among those of the link),
+      `AndroidLocalTestCoverageTest.kt` (the test sources are instrumented too; its test lists `jvm` and `android`,
+      so the Android test library has a fragment and `deps` only). `NativeXctestTest.kt` kept its assertions.
+    - `docs/kmp.md` ("Test libraries" under the native options, the targets and the split of the attributes of the
+      macro, "Writing a custom test runner"), the regenerated `docs/kotlin.md`, `shared_test_native_custom_runner` in
+      `examples/kmp`, `shared_test_jvm_custom_runner` in `examples/kmp_app`, and a line of the Kotlin/Native entry of
+      `CHANGELOG.md`.
+    - On macOS arm64 with Bazel 9.3.2: `bazel test //src/... //docs/...` passed 653 of 653, and `//examples:native`
+      (also with Bazel 7 and 8), `//examples:kmp` and `//examples:kmp_app` 5 of 5; `repro_check.sh` passed in its four
+      modes, and `e2e_linux_docker_matrix.sh` passed 20 tests in each of its four modes.
+    - The Kotlin tests that ran, per platform. `examples/kmp` on macOS: `shared_test_jvm` 12, `filtered_test_jvm` 1,
+      `shared_test_android` 11, and `shared_test_native` 12, `shared_test_native_custom_runner` 12 and
+      `filtered_test_native` 1 by default, with static caches and with caches of optimized code. `examples/kmp_app`:
+      `shared_test_jvm` 4, `shared_test_jvm_custom_runner` 2, `shared_test_android` 4, and `shared_test_ios` 4 in the
+      iOS simulator. In a `linux/amd64` container, `//tests:shared_test`, `//tests:filtered_test` and
+      `//tests:shared_test_native_custom_runner` of `examples/kmp` passed by default and with static caches, with the
+      counts of macOS for the JVM, Android and `linux_x64`.
+    - The Android fix: a throwaway `kt_multiplatform_test` of `jvm` and `android` in `examples/kmp_app`, with one
+      common source and `deps`, ran 1 test on each, and failed at analysis with the error of rules_android on the
+      `kt_android_library_impl.bzl` of before. kotlinconf-app, whose Android test has common sources only, passed
+      `//app/shared:tests` with `--override_module`: 10 tests on the JVM, 6 on Android and 6 in the iOS simulator.
+    - Left out: the analysis tests and `examples/kmp` on Bazel 7 and 8, test libraries with caches of optimized code
+      on Linux, x86_64 hardware, `linux_arm64`, an iOS device, Windows, a `bazel coverage` report of the JVM or
+      Android test, and the run gutters of an IDE.
+    - It was first committed in the shared checkout, not through a lease. The Android fix was made in a lease and
+      folded into it with `git rebase --autosquash`, as the user asked, which rewrote this commit and the map commit
+      after it although `origin/kmp` had both. It is signed and has no co-author trailer.
 
 ## Current public surface
 
 - `//kotlin:native.bzl`: `kt_native_library`, `kt_native_binary`, `kt_native_test`, `kt_native_xctest_library`,
   `kt_native_framework`, `kt_klib_import`, `KtKlibInfo`.
+- `kt_native_library` takes `associates`, `kt_native_library` targets whose `internal` declarations its srcs see and
+  which are deps of its klib. `kt_native_test` and `kt_native_xctest_library` take `test_libraries`,
+  `kt_native_library` targets whose tests they run next to those of their `srcs`, or instead of them: one without
+  `srcs` and without `test_libraries` fails. The tests of a library in `deps` or `associates` do not run, and a test
+  library that is also below the deps, the associates or another test library fails the analysis.
 - `//kotlin:kmp.bzl` (excluded from the release `kotlin` filegroup, as it loads the Android rules): `kt_multiplatform_library`,
   `kt_multiplatform_test`, `kt_jvm_ksp_sources`, `kt_native_ksp_sources`.
 - Module extensions:
@@ -599,26 +673,36 @@ upgrade script.
   `<name>.fragments`. Its `aliases` name sets of listed platforms outside the hierarchy, which take `srcs`, `deps`,
   `exports`, `plugins`, `opts` and `resources` like a group. The `opts` are compiler options, folded as written, for
   kotlinc and konanc; the `resources` are those of `<name>_jvm` and `<name>_android`, and an error for a qualifier that
-  covers neither. A library or a test of a single platform whose sources are all in one list
+  covers neither. A library, or the test library of a test, of a single platform whose sources are all in one list
   declares no `<name>_fragment_<f>` and compiles them as the platform's `srcs` without `kmp_fragments` (allowing
   `.srcjar` sources, kapt and `kt_ksp_plugin` on the JVM and Android; `expect`/`actual` need sources in a second list or
   a second platform).
-- `kt_multiplatform_test` takes the `library` and declares `<name>` (a `test_suite`), and `<name>_jvm`, `<name>_android` and
-  `<name>_native` (each when its own `platforms` lists the platform), whose `associates` are `<library>_jvm`,
-  `<library>_android` and `<library>_native`. It also declares the private `<name>_fragment_<f>` and `<name>.fragments`.
-  It takes `srcs`, `deps`, `plugins`, `opts` and `resources` per qualifier, and no `exports`; the files of its native
-  test are `data` in `native`, and those of its iOS test `resources` in `ios`. Its JVM and Android tests run
-  `//src/main/kotlin:kmp_test_suite` unless they name a `test_class`. `<name>_native` is for the konan targets other
-  than those of iOS. For the iOS targets it declares `<name>_ios_lib` (a `kt_native_xctest_library`) and `<name>_ios`,
+- `kt_multiplatform_test` takes the `library` and declares `<name>` (a `test_suite`), `<name>_lib` (a testonly
+  `kt_multiplatform_library` of its lists, with `<name>_lib_jvm`, `<name>_lib_android`, `<name>_lib_native`,
+  `<name>_lib_srcs`, the private `<name>_lib_fragment_<f>` and `<name>_lib.fragments`), and `<name>_jvm`,
+  `<name>_android` and `<name>_native` (each when its own `platforms` lists the platform). The tests have no sources:
+  the JVM and Android ones have the test library of their platform as the first of their `runtime_deps`, the native
+  one has it in `test_libraries`. The `associates` of the platform test libraries are `<library>_jvm`,
+  `<library>_android` and `<library>_native`. It takes `srcs`, `deps`, `plugins`, `opts` and `resources` per
+  qualifier, all for the test library, and no `exports`; the files of its native test are `data` in `native`, and
+  those of its iOS test `resources` in `ios`. Of `jvm`, `android` and `native`, `kotlinc_opts`, `javac_opts`,
+  `module_name` and `resource_strip_prefix` go to the test library and the other attributes to the test. Of the
+  keyword arguments, `size`, `timeout`, `flaky`, `local`, `args`, `data`, `env`, `env_inherit`, `shard_count` and
+  `target_compatible_with` go to the tests alone, and the others, e.g. `tags` or `features`, to every target. Its JVM
+  and Android tests run `//src/main/kotlin:kmp_test_suite` over the jar of their test library unless they name a
+  `test_class`. A test with other runners is the same library with other tests, written without the macro
+  ("Writing a custom test runner" in `docs/kmp.md`). `<name>_native` is for the konan targets other
+  than those of iOS. For the iOS targets it declares `<name>_ios_lib` (a `kt_native_xctest_library` whose
+  `test_libraries` are `<name>_lib_native`) and `<name>_ios`,
   the test of `ios_test_rule` (rules_apple's `ios_unit_test`, which the caller loads) with the attributes of `ios`:
   `minimum_os_version` is required, and its `deps` are the other libraries of the test bundle. `env` and `env_inherit`
   reach every test; a top-level `shard_count` splits `_jvm`, `_android` and `_native` while `<name>_ios` runs in one
   shard unless `ios` sets `shard_count`; `--test_filter` searches `<class>#<method>` on `_jvm`, `_android` and `_native`,
   whereas `<name>_ios` filters XCTest methods (`KotlinNativeTests_<package>_<name>_ios_lib/testKotlin`).
-- `kmp_fragments`: an attribute that the macros set, of `kt_jvm_library`, `kt_android_library` and `kt_native_library`, and
-  of `kt_jvm_test`, `kt_android_local_test`, `kt_native_test` and `kt_native_xctest_library`.
-- `kmp_opts`: an attribute that the macros set from `opts`, of `kt_jvm_library`, `kt_android_library`, `kt_jvm_test` and
-  `kt_android_local_test`: kotlinc options after those of the toolchain or of `kotlinc_opts`, none starting with `--`.
+- `kmp_fragments`: an attribute that the macros set, of `kt_jvm_library`, `kt_android_library` and `kt_native_library`.
+  No test rule has it.
+- `kmp_opts`: an attribute that the macros set from `opts`, of `kt_jvm_library` and `kt_android_library`: kotlinc
+  options after those of the toolchain or of `kotlinc_opts`, none starting with `--`.
 - Platforms: `//kotlin/native/platforms:<konan target>`, plus the config_settings `is_<t>`, `native` and `native_<t>`.
 - `//kotlin/settings:android`: the config_setting of an Android variant, on an Android platform or below an Android
   local test on the host.
@@ -685,16 +769,18 @@ upgrade script.
 Keep every hunk in these files traceable to one of these reasons. `scope.sh files` lists the commits of each file.
 
 - **JVM and Android rules**: `kotlin/internal/jvm/`
-  - `attrs.bzl`: `kmp_fragments` and `kmp_opts` of the libraries, and `test_kmp_attrs`, those of the two test rules.
+  - `attrs.bzl`: `kmp_fragments` and `kmp_opts` of the libraries.
   - `compile.bzl`: `kmp_opts` and then the fragment flags through `--kotlin_passthrough_flags`, a `kmp_opts` entry that
     starts with `--` rejected, and srcjar/kapt/KSP rejected with fragments. The
-    leaf of a `kt_android_library` or a `kt_android_local_test` is `android`. No `instrumented_files_info` of its own
-    for a `kt_android_local_test` (`e616b3ba`).
+    leaf of a `kt_android_library` is `android`. `kmp_fragments` is one of the dependency attributes of
+    `instrumented_files_info`.
   - `kt_jvm_library.bzl`: a library of fragments only still makes a jar.
-  - `kt_jvm_test.bzl`, `kt_android_local_test.bzl`: `kmp_fragments` and `kmp_opts` (`test_kmp_attrs`), one line each.
+  - `kt_jvm_test.bzl`, `kt_android_local_test.bzl`: no delta to upstream since `31f41e36`, which removed the
+    `kmp_fragments` and `kmp_opts` that `a926cb0e` and `4a3a89e6` gave them. `scope.sh owner` still lists the commits.
   - `kt_android_local_test_impl.bzl`: `_process_stub` returns `testing.TestEnvironment` with `_expand_env` and
     `env_inherit` (`5271895a`).
-  - `kt_android_library_impl.bzl`: fragments and the coverage fix.
+  - `kt_android_library_impl.bzl`: fragments, with an `ExceptionsProcessor` that takes `kmp_fragments` for sources,
+    and the coverage fix.
   - `kt_jvm_import.bzl`: `exports` of any JavaInfo.
   - `compiler_plugins.bzl`: `embeddable_classpath`, `kt_jvm_tool_transition`.
   - `kotlin/compiler/kapt.bzl`: an empty `embeddable_classpath`.
@@ -781,6 +867,13 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
 - `opts` and `resources` in the `jvm`, `android` and `native` dicts of `kt_multiplatform_library` and
   `kt_multiplatform_test`, and a `select()` on `is_<konan target>` for the options of one konan target. Pass `opts`,
   `resources` and their `_<qualifier>` lists instead (`4a3a89e6`).
+- A `kt_multiplatform_test` whose tests compile the test fragments themselves: `kmp_fragments` and `kmp_opts` on
+  `kt_jvm_test`, `kt_android_local_test`, `kt_native_test` and `kt_native_xctest_library`, `attrs.test_kmp_attrs`,
+  `link_native(fragments = ...)`, a second copy of the pipeline of `kt_multiplatform_library` in `test.bzl`, and
+  `<name>.fragments` and `<name>_fragment_<f>` of a test. The test sources are `<name>_lib` (`31f41e36`).
+- Running the tests of a klib that a native link gets with `-l`, e.g. a test library in `deps`, or of a klib whose
+  static cache the link reads: the runner has none of its tests and exits with 0. Also a
+  `kt_native_static_cache_incompatible` tag on test libraries as the guard against that (`31f41e36`).
 - The pinned manifest of `kmp_maven`: the `manifest` attribute of `kmp_maven.install`, `kmp_manifest.json`,
   `bazel run @<hub>//pin`, the hub that fails until it is pinned, the `bazel_kmp_resolver` repository, and the schema
   version, `inputsHash` and `asked*` header of the manifest with `check-bazel-manifest`. The libraries are facts of
@@ -806,19 +899,19 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   `IrLinkageError` at runtime.
 - `kt_multiplatform_test` (`a926cb0e`):
   - It stands alone, with its own `platforms` and `aliases`: a macro cannot read the declaration of the library.
-  - The associate of each test is the library of its platform, not the alias, which gives a `kt_android_local_test` the
-    JVM library.
+  - The associate of each platform test library is the library of its platform, not the alias, which gives a
+    `kt_android_local_test` the JVM library.
   - Test fragments have the names of their qualifiers, without a suffix.
-  - `kmp_fragments` is not in the attributes common to runnable rules, which would give it to `kt_jvm_binary`.
+  - `kmp_fragments` is an attribute of libraries only: no test or binary rule has it.
   - The suite ships with the rules and compiles against the test runner jar of Bazel, so the release has no JUnit
-    dependency. A test that finds no test class fails.
+    dependency. It reads the jar of the test library. A test that finds no test class fails.
   - The `test_suite` stays: Bazel skips an incompatible test that it reaches through a suite.
 - iOS tests (`e616b3ba`, `499989e0`):
   - The Kotlin tests run in the process of an XCTest case, in the bundle of `ios_unit_test`: not `simctl spawn`, and not
     `konanc -produce test_bundle`, whose launcher no Kotlin/Native distribution ships.
   - `ios_test_rule` is passed by the caller: rules_kotlin has no `bazel_dep` on rules_apple.
-  - `kt_native_xctest_library` has no `alwayslink` attribute: it runs the tests of its own sources, which are in the
-    one object file that the XCTest case refers to.
+  - `kt_native_xctest_library` has no `alwayslink` attribute: it runs the tests of its own sources and of its
+    `test_libraries` (`31f41e36`), which all compile into the one object file that the XCTest case refers to.
   - A native library that a klib refers to is a dep of the test (`ios_unit_test(deps = ...)`, `ios = dict(deps = ...)`):
     no `cc_deps` on the library, and no `CcInfo` through the klibs.
 - Single-platform fragment elision (`72720477`):
@@ -836,8 +929,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     `test_suite` with `<name>_ios`.
 - Options and resources per qualifier (`4a3a89e6`):
   - The JVM and Android options are `kmp_opts`, not `kotlinc_opts`: that attribute is the label of a typed
-    `kt_kotlinc_options` that replaces the options of the toolchain. `kmp_opts` is next to `kmp_fragments`, not in the
-    attributes common to runnable rules.
+    `kt_kotlinc_options` that replaces the options of the toolchain. `kmp_opts` is next to `kmp_fragments`, an
+    attribute of libraries only.
   - Options are folded as written: no normalization, no error for a repeated option and no de-duplication, since a
     flag and its value may be two options and a more specific option has to come last.
   - Resources reach the JVM and Android targets only, and a list of a qualifier that covers neither is an error rather
@@ -845,6 +938,31 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - Resources of an Android library without sources are an error of the macro, not a change of the upstream
     `kt_android_library`, which builds a jar for sources or fragments only.
   - `ios = dict(resources = ...)` and `native = dict(data = ...)` of a test stay attributes of their rules.
+- Test libraries (`31f41e36`):
+  - The test macro calls the public `kt_multiplatform_library`, so its tests are built from what a custom test uses.
+    It still parses the declaration first: its errors keep the `kt_multiplatform_test` prefix and the wording of a
+    test, and it knows which platforms have a test.
+  - No `jvm_test_rule`-style parameters next to `ios_test_rule`, and no Bazel 8 symbolic macro: a custom runner is
+    its own targets over the test library, and Bazel 7 has to keep working.
+  - `test_libraries`, not `deps`: konanc generates the runner for the klibs a link includes, so the attribute says
+    which klibs those are. A test library that the link would also get with `-l` is an analysis error, not a silent
+    choice of one of the two.
+  - A link reads the caches below a test library through provider fields (`dep_caches`, `optimized_dep_caches`), not
+    through a tag on the test library: a tag needs every test library to carry it and a check for one that does not.
+    The aspect still registers the cache action of a test library, like that of any library; no test link has it as
+    an input, so it does not run for a test.
+  - The split of the attributes is a fixed list, not a guess from the attributes of each rule: `kotlinc_opts`,
+    `javac_opts`, `module_name` and `resource_strip_prefix` of a dict go to the test library. `data` goes to the tests
+    alone, as the library rules do not take it. `target_compatible_with` of the macro goes to the tests alone too: it
+    is for the platform of the build, and `<name>_lib_native` also builds for the iOS platform of a test bundle, where
+    such a constraint would skip `<name>_ios` instead of running it.
+  - `kt_native_test` and `kt_native_xctest_library` keep `srcs` and `associates`, for a test without a library.
+  - No alias for `<name>.fragments` or `<name>_fragment_<f>` of a test: nothing of the branch is released.
+  - `kt_android_library` answers in the place of the `ExceptionsProcessor` of rules_android only for a library with
+    fragments, `deps` and no file in `srcs` or `idl_srcs`, the one shape that processor rejects wrongly, and
+    delegates every other library: they keep its IDL and implicit-export checks. Not a `manifest` on the test
+    library: a local test needs none, and it adds resource processing. Not a `common_srcs` attribute either: it is
+    an undocumented hook of rules_android, and it would name the sources of the fragments twice.
 - Static caches (`73246a89`):
   - An aspect registers the cache actions, not the library rules: a `kt_klib_import` has no toolchain, and the aspect
     resolves the Kotlin/Native one as optional.
@@ -853,7 +971,7 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
     `unique_name` either (`1e3ebc85`): it refuses the cache of the dropped klib, but not the caches of the libraries
     compiled against it.
   - The cache action of a library reads its own full klib, the compile klibs of its deps and the ABI trees of their
-    caches, never the code of another cache. `KtKlibInfo` is as it was.
+    caches, never the code of another cache. `KtKlibInfo` was as it was until `31f41e36` added `dep_klibs`.
   - Caches are debug code (`-g`), the flavour of the system cache, so a link with `-opt` reads none of them: since
     `f5cb634a` it reads caches of optimized code, of their own setting (see the group of `f5cb634a` below). A konan
     target without a system cache, or without staged link dependencies, keeps its link without an error.
@@ -1057,8 +1175,8 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   latest commits. Check the files you change instead.
 - Header klib limits: sealed hierarchies, inline functions.
 - `kt_multiplatform_test` (`a926cb0e`, `e616b3ba`):
-  - It ran on a macOS arm64 host only. The `linux_x64` native test of `examples/kmp` and the Windows launcher of a JVM
-    test were not tried.
+  - It ran on a macOS arm64 host, and the JVM, Android and `linux_x64` tests of `examples/kmp` in an emulated
+    `linux/amd64` container (`31f41e36`). The Windows launcher of a JVM test was not tried.
   - The macro did not run on Bazel 7: the root workspace does not load there, and `examples/kmp` excludes 7.x.
   - A native test runs for the konan target of the exec host only. The iOS targets run in the simulator of an arm64 Mac
     through `<name>_ios`; Linux and Intel macOS hosts, where it is skipped, were not run. No devices, no test host app,
@@ -1068,6 +1186,35 @@ Keep every hunk in these files traceable to one of these reasons. `scope.sh file
   - A test lists its own deps: it does not inherit those of the library. No KSP of test sources, no `env` on
     `kt_native_binary`, and no `kmp_fragments` on `kt_jvm_binary`, `kt_native_binary` or `kt_native_framework`.
   - The tests of one platform of `examples/kmp` are not converted.
+- Test libraries (`31f41e36`):
+  - The analysis tests and the examples of KMP ran with Bazel 9.3.2 only; Bazel 7 and 8 ran `//examples:native`, which
+    has no test library, and Bazel 8 the analysis of `AndroidLocalTestCoverageTest`. No `kt_android_library` of
+    fragments only was analysed with Bazel 7.
+  - On Linux, test libraries ran in the JVM, Android and native tests of `examples/kmp`, by default and with static
+    caches, in the emulated container: not on x86_64 hardware, not with caches of optimized code, and
+    `bazel test //src/... //docs/...` did not run there.
+  - No test ran for `linux_arm64`, on an iOS device or on Windows, and `//shared:shared_test_ios` of
+    `examples/kmp_app` ran without static caches only: with them, the iOS test of the macro runs in
+    `NativeXctestTest`.
+  - For a `kt_android_library` with fragments, `deps` and no file in `srcs` or `idl_srcs`, rules_android does not
+    report `idl_import_root` without IDL sources or `idlopts` without the AOSP compiler: its `ExceptionsProcessor`
+    does not run for that shape.
+  - A `kt_android_library` with `deps` and no source at all, neither `srcs` nor fragments, keeps the error of
+    rules_android.
+  - If rules_android changes what its `ExceptionsProcessor` counts as sources, the override can be too narrow. The
+    failure is then its message at analysis, which `test_macro_android_fragments_library_test` shows.
+  - That a link which reads the cache of a klib it includes, or gets a test klib with `-l`, runs no test and exits
+    with 0 was seen with konanc `2.5.20-dev-7220` for `macos_arm64` and debug caches, outside Bazel. The rules
+    produce no such link, so no test of the rules shows it: `NativeCompilationModesTest` checks the names of the
+    tests in the log and that the cache of the test library is not among those of the link.
+  - The cache action of a test library is registered and is no input of a test link.
+  - No `bazel coverage` run read a report of the JVM or Android test of the macro: `AndroidLocalTestCoverageTest`
+    checks the analysis and the instrumented files.
+  - Whether an IDE shows run gutters for test sources that a library owns was not checked.
+  - `declare_fragments` and `leaf_fragments` of `multiplatform.bzl` have no user outside that file any more, and
+    `konan_target_selects` only its unit test.
+  - `31f41e36` has no co-author trailer: a `commit-msg` hook of the user strips it. Its first version, committed in
+    the shared checkout, was unsigned, as the signer of the user failed then.
 - Single-platform fragment elision (`72720477`):
   - `.srcjar`, kapt and `kt_ksp_plugin` on a single-platform library or test with one source list are covered at
     analysis only (no processor runs through the macro), no klib of such a target was compiled in a test, and
